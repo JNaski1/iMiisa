@@ -1357,6 +1357,8 @@ export default function App() {
             <input
               className="date-input"
               type="date"
+              aria-label="Kuvan päivämäärä"
+              required
               value={uploadDate}
               onChange={(e) => setUploadDate(e.target.value)}
             />
@@ -1377,7 +1379,7 @@ export default function App() {
           {photoError && <div className="error-text">{photoError}</div>}
         </section>
 
-        <nav className="tabs">
+        <nav className="tabs" aria-label="Päänavigaatio">
           <button className={`tab-btn ${activeTab === "photos" ? "active" : ""}`} onClick={() => changeTab("photos")}>
             <span className="tab-btn-content">
               <span className="tab-icon tab-icon-photo" aria-hidden="true">

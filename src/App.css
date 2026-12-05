@@ -13,6 +13,8 @@
   --radius-md: 12px;
   --shadow-soft: 0 10px 24px rgba(27, 24, 58, 0.06);
   --shadow-card: 0 8px 20px rgba(26, 22, 56, 0.07);
+  --nav-height: 68px;
+  --nav-offset: max(8px, env(safe-area-inset-bottom));
 }
 
 * {
@@ -29,10 +31,15 @@ body {
 }
 
 .app-shell {
-  min-height: 100dvh;
+  width: 100%;
+  min-height: 100svh;
   max-width: 980px;
   margin: 0 auto;
-  padding: calc(env(safe-area-inset-top) + 12px) 14px calc(98px + env(safe-area-inset-bottom));
+  padding:
+    calc(env(safe-area-inset-top) + 12px)
+    max(14px, env(safe-area-inset-right))
+    calc(var(--nav-offset) + var(--nav-height) + 24px)
+    max(14px, env(safe-area-inset-left));
 }
 
 .lock-shell {
@@ -87,10 +94,25 @@ body {
   border-radius: var(--radius-md);
   background: #f8f8f8;
   padding: 12px 14px;
-  font-size: 15px;
+  /* 16px prevents iOS Safari from zooming the page when a field is focused */
+  font-size: 16px;
   color: var(--text);
   outline: none;
   font-family: inherit;
+}
+
+.date-input {
+  display: block;
+  min-width: 0;
+  min-height: 48px;
+  text-align: left;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.date-input::-webkit-date-and-time-value {
+  text-align: left;
+  min-height: 1.3em;
 }
 
 .input:focus,
@@ -221,6 +243,7 @@ body {
 }
 
 .upload-card {
+  position: relative;
   background: var(--card-bg);
   border-radius: 16px;
   padding: 14px;
@@ -249,18 +272,18 @@ body {
 
 .upload-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
-  align-items: center;
+  align-items: stretch;
 }
 
 .tabs {
   position: fixed;
-  left: env(safe-area-inset-left);
-  right: env(safe-area-inset-right);
-  bottom: max(8px, env(safe-area-inset-bottom));
+  left: max(9px, env(safe-area-inset-left));
+  right: max(9px, env(safe-area-inset-right));
+  bottom: var(--nav-offset);
   margin: 0 auto;
-  width: min(430px, calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 18px));
+  max-width: 430px;
   z-index: 25;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -269,6 +292,7 @@ body {
   border-radius: 17px;
   background: rgba(255, 255, 255, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.95);
+  -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
   box-shadow: 0 12px 30px rgba(20, 19, 43, 0.17);
 }
@@ -280,7 +304,10 @@ body {
   gap: 8px;
   background: linear-gradient(180deg, #7162e8 0%, #6758df 100%);
   box-shadow: 0 8px 18px rgba(57, 48, 132, 0.24);
-  min-width: 128px;
+  min-height: 48px;
+  min-width: 0;
+  white-space: nowrap;
+  touch-action: manipulation;
 }
 
 .upload-pick-btn-icon {
@@ -413,6 +440,8 @@ body {
   width: 100%;
   display: block;
   height: auto;
+  /* reserves space until the thumbnail loads, then the natural ratio takes over */
+  aspect-ratio: auto 4 / 3;
   object-fit: contain;
 }
 
@@ -896,7 +925,18 @@ body {
 }
 
 .hidden-input {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+
+.success-text,
+.error-text {
+  overflow-wrap: anywhere;
 }
 
 .dialog-overlay {
@@ -954,6 +994,17 @@ body {
   background: rgba(106, 90, 224, 0.08);
 }
 
+@media (min-width: 480px) {
+  .upload-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .upload-pick-btn {
+    min-width: 128px;
+  }
+}
+
 @media (min-width: 900px) {
   .app-shell {
     padding: 24px 20px 26px;
@@ -963,8 +1014,10 @@ body {
     position: static;
     transform: none;
     width: 100%;
+    max-width: none;
     bottom: auto;
     left: auto;
+    right: auto;
     padding: 0;
     border: none;
     box-shadow: none;

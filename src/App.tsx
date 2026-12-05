@@ -629,6 +629,33 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authenticated, currentBabyId]);
 
+  useEffect(() => {
+    if (!viewerOpen) return;
+    const scrollY = window.scrollY;
+    const body = document.body;
+    const root = document.documentElement;
+    const previousBodyOverflow = body.style.overflow;
+    const previousBodyPosition = body.style.position;
+    const previousBodyTop = body.style.top;
+    const previousBodyWidth = body.style.width;
+    const previousRootOverflow = root.style.overflow;
+
+    root.style.overflow = "hidden";
+    body.style.overflow = "hidden";
+    body.style.position = "fixed";
+    body.style.top = `-${scrollY}px`;
+    body.style.width = "100%";
+
+    return () => {
+      root.style.overflow = previousRootOverflow;
+      body.style.overflow = previousBodyOverflow;
+      body.style.position = previousBodyPosition;
+      body.style.top = previousBodyTop;
+      body.style.width = previousBodyWidth;
+      window.scrollTo(0, scrollY);
+    };
+  }, [viewerOpen]);
+
   async function loadReactions(photoId: string): Promise<PhotoReaction[]> {
     if (!currentBabyId) return [];
     const { data, error } = await supabase
@@ -1392,7 +1419,7 @@ export default function App() {
                   {currentPhoto.is_favorite ? "❤️" : "♡"}
                 </button>
                 <button className="chip-btn" onClick={() => setMemoryPickerOpen((prev) => !prev)}>
-                  📝 Muisto
+                  {memoryPickerOpen ? "Sulje muistovalikko" : "📝 Muisto"}
                 </button>
                 <button className="chip-btn danger" onClick={() => setDeleteConfirmOpen(true)}>
                   Poista kuva
@@ -1413,40 +1440,38 @@ export default function App() {
                 </div>
               )}
 
-              <div className="memory-box">
-                <label className="field-label">Valittu muisto</label>
-                <div className="memory-current">{currentPhoto.memory_caption?.trim() || "Ei valittua muistoa"}</div>
-                {memoryPickerOpen && (
-                  <div className="memory-picker">
-                    <button className="memory-option clear" disabled={memorySaving} onClick={() => void selectMemory(currentPhoto, null)}>
-                      Poista muistovalinta
-                    </button>
-                    {MEMORY_GROUPS.map((group) => (
-                      <div key={group.ageGroup} className="memory-group">
-                        <div className="memory-group-title">{group.ageGroup}</div>
-                        {group.items.map((memoryLabel) => (
-                          <button
-                            key={memoryLabel}
-                            className={`memory-option ${currentPhoto.memory_caption === memoryLabel ? "selected" : ""}`}
-                            disabled={memorySaving}
-                            onClick={() => void selectMemory(currentPhoto, memoryLabel)}
-                          >
-                            {memoryLabel}
-                          </button>
-                        ))}
-                      </div>
-                    ))}
+              {memoryPickerOpen && (
+                <div className="memory-picker-panel">
+                {(currentPhoto.memory_caption ?? "").trim() && (
+                  <div className="memory-active-line">
+                    Muisto: <strong>{currentPhoto.memory_caption}</strong>
                   </div>
                 )}
                 {!MEMORY_LABEL_SET.has((currentPhoto.memory_caption ?? "").trim()) && (currentPhoto.memory_caption ?? "").trim() && (
                   <div className="memory-legacy-note">Aiempi muisto: {currentPhoto.memory_caption}</div>
                 )}
-              </div>
-              <div>
-                <button className="chip-btn" onClick={() => setMemoryPickerOpen((prev) => !prev)}>
-                  {memoryPickerOpen ? "Sulje muistovalikko" : "Avaa muistovalikko"}
-                </button>
-              </div>
+                <div className="memory-picker">
+                  <button className="memory-option clear" disabled={memorySaving} onClick={() => void selectMemory(currentPhoto, null)}>
+                    Poista muistovalinta
+                  </button>
+                  {MEMORY_GROUPS.map((group) => (
+                    <div key={group.ageGroup} className="memory-group">
+                      <div className="memory-group-title">{group.ageGroup}</div>
+                      {group.items.map((memoryLabel) => (
+                        <button
+                          key={memoryLabel}
+                          className={`memory-option ${currentPhoto.memory_caption === memoryLabel ? "selected" : ""}`}
+                          disabled={memorySaving}
+                          onClick={() => void selectMemory(currentPhoto, memoryLabel)}
+                        >
+                          {memoryLabel}
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+                </div>
+              )}
 
               <div className="viewer-reactions">
                 {REACTION_EMOJIS.map((emoji) => {
@@ -1467,6 +1492,7 @@ export default function App() {
               {reactionError && <div className="error-text">{reactionError}</div>}
 
               <div className="comments-section">
+                <div className="comments-heading">Kommentit</div>
                 {commentsLoading ? (
                   <div className="empty-text">Ladataan kommentteja…</div>
                 ) : comments.length === 0 ? (

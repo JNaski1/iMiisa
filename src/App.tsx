@@ -1360,8 +1360,16 @@ export default function App() {
               value={uploadDate}
               onChange={(e) => setUploadDate(e.target.value)}
             />
-            <button className="primary-btn" onClick={onPickFile}>
-              Valitse kuva
+            <button className="primary-btn upload-pick-btn" onClick={onPickFile}>
+              <span className="upload-pick-btn-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
+                  <rect x="3.5" y="5" width="17" height="14" rx="3" />
+                  <path d="M7.5 15.5l3.2-3.2a1.4 1.4 0 0 1 2 0l1.8 1.8" />
+                  <path d="M13.5 14.5l1.7-1.7a1.4 1.4 0 0 1 2 0l2 2" />
+                  <circle cx="9" cy="9.5" r="1.1" />
+                </svg>
+              </span>
+              <span>Valitse kuva</span>
             </button>
           </div>
           <input ref={fileInputRef} className="hidden-input" type="file" accept="image/*" onChange={onFileSelected} />

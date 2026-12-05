@@ -1010,19 +1010,6 @@ export default function App() {
     prepareViewerForPhoto(target);
   }
 
-  function moveViewer(delta: number) {
-    if (viewerList.length === 0) return;
-    const next = viewerIndex + delta;
-    if (next < 0 || next >= viewerList.length) return;
-    const target = viewerList[next];
-    setViewerIndex(next);
-    const prev = viewerList[next - 1];
-    const following = viewerList[next + 1];
-    if (prev) void ensureViewerFullUrl(prev);
-    if (following) void ensureViewerFullUrl(following);
-    prepareViewerForPhoto(target);
-  }
-
   function onPickFile() {
     fileInputRef.current?.click();
   }
@@ -1369,13 +1356,33 @@ export default function App() {
 
         <nav className="tabs">
           <button className={`tab-btn ${activeTab === "photos" ? "active" : ""}`} onClick={() => changeTab("photos")}>
-            Kuvat
+            <span className="tab-btn-content">
+              <span className="tab-icon tab-icon-photo" aria-hidden="true">
+                <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
+                  <rect x="3.5" y="5" width="17" height="14" rx="3" />
+                  <path d="M7.5 15.5l3.2-3.2a1.4 1.4 0 0 1 2 0l1.8 1.8" />
+                  <path d="M13.5 14.5l1.7-1.7a1.4 1.4 0 0 1 2 0l2 2" />
+                  <circle cx="9" cy="9.5" r="1.1" />
+                </svg>
+              </span>
+              <span className="tab-label">Kuvat</span>
+            </span>
           </button>
           <button className={`tab-btn ${activeTab === "favorites" ? "active" : ""}`} onClick={() => changeTab("favorites")}>
-            Suosikit
+            <span className="tab-btn-content">
+              <span className="tab-icon" aria-hidden="true">
+                ♡
+              </span>
+              <span className="tab-label">Suosikit</span>
+            </span>
           </button>
           <button className={`tab-btn ${activeTab === "memories" ? "active" : ""}`} onClick={() => changeTab("memories")}>
-            Muistot
+            <span className="tab-btn-content">
+              <span className="tab-icon" aria-hidden="true">
+                ✦
+              </span>
+              <span className="tab-label">Muistot</span>
+            </span>
           </button>
         </nav>
 
@@ -1396,20 +1403,10 @@ export default function App() {
                 <div className="viewer-image placeholder">Ladataan…</div>
               )}
               <div className="viewer-topbar">
-                <button className="viewer-nav" onClick={() => moveViewer(-1)} disabled={viewerIndex === 0}>
-                  ←
-                </button>
                 <div className="viewer-date">{formatPhotoDate(currentPhoto.photo_date)}</div>
-                <button
-                  className="viewer-nav"
-                  onClick={() => moveViewer(1)}
-                  disabled={viewerIndex >= viewerList.length - 1}
-                >
-                  →
-                </button>
               </div>
-              <button className="viewer-close" onClick={() => setViewerOpen(false)}>
-                Sulje
+              <button className="viewer-close" aria-label="Sulje kuva" onClick={() => setViewerOpen(false)}>
+                ✕
               </button>
             </div>
 

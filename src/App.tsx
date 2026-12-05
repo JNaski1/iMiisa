@@ -22,6 +22,7 @@ type PhotoComment = {
   photo_id: string;
   body: string;
   created_at: string;
+  author_name: string | null;
 };
 
 type PhotoReaction = {
@@ -65,10 +66,29 @@ function formatCommentTime(iso: string) {
   return d.toLocaleDateString('fi-FI', { day: 'numeric', month: 'numeric' }) + ` · klo ${time}`;
 }
 
+type SupabaseErrorShape = {
+  code?: string | null;
+  message: string;
+  details?: string | null;
+  hint?: string | null;
+};
+
+function getCommentFailureMessage(error: SupabaseErrorShape, action: 'insert' | 'update' | 'delete') {
+  if (error.code === '42501') {
+    if (action === 'insert') return 'Kommenttia ei voitu tallentaa käyttöoikeuksien takia. Yritä myöhemmin uudelleen.';
+    if (action === 'update') return 'Kommenttia ei voitu muokata käyttöoikeuksien takia.';
+    return 'Kommenttia ei voitu poistaa käyttöoikeuksien takia.';
+  }
+  if (action === 'insert') return 'Kommenttia ei voitu tallentaa. Tarkista yhteys ja yritä uudelleen.';
+  if (action === 'update') return 'Kommentin muokkaus epäonnistui.';
+  return 'Kommentin poisto epäonnistui.';
+}
+
 export default function App() {
   const AUTH_KEY = "imiisa_authenticated";
   const BABY_KEY = "imiisa_current_baby";
   const BABY_ID_KEY = "imiisa_current_baby_id";
+  const COMMENT_AUTHOR_NAME_KEY = "imiisa_comment_author_name";
 
   const readAuth = () => {
     try {
@@ -107,6 +127,25 @@ export default function App() {
     }
   };
 
+  const readCommentAuthorName = (): string | null => {
+    try {
+      const raw = localStorage.getItem(COMMENT_AUTHOR_NAME_KEY);
+      if (!raw) return null;
+      const trimmed = raw.trim();
+      return trimmed ? trimmed : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const writeCommentAuthorName = (name: string) => {
+    try {
+      localStorage.setItem(COMMENT_AUTHOR_NAME_KEY, name);
+    } catch {
+      // ignore
+    }
+  };
+
   const writeCurrentBaby = (baby: Baby | null) => {
     try {
       if (baby) {
@@ -123,6 +162,7 @@ export default function App() {
 
   const initialBaby = readCurrentBaby();
   const initialBabyId = readCurrentBabyId() ?? initialBaby?.id ?? null;
+  const initialCommentAuthorName = readCommentAuthorName();
 
   const [authenticated, setAuthenticated] = useState<boolean>(() => readAuth() && !!initialBabyId);
   const [currentBaby, setCurrentBaby] = useState<Baby | null>(() => initialBaby);
@@ -170,6 +210,9 @@ export default function App() {
   // Comments
   const [comments, setComments] = useState<PhotoComment[]>([]);
   const [commentInput, setCommentInput] = useState('');
+  const [commentAuthorName, setCommentAuthorName] = useState<string | null>(() => initialCommentAuthorName);
+  const [commentAuthorInput, setCommentAuthorInput] = useState<string>('');
+  const [commentAuthorError, setCommentAuthorError] = useState<string | null>(null);
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [commentError, setCommentError] = useState<string | null>(null);
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
@@ -922,12 +965,25 @@ export default function App() {
     setCommentsLoading(true);
     const { data } = await supabase
       .from('photo_comments')
-      .select('id, photo_id, body, created_at')
+      .select('id, photo_id, body, created_at, author_name')
       .eq('photo_id', photoId)
       .eq('baby_id', currentBabyId)
       .order('created_at', { ascending: true });
     setComments((data ?? []) as PhotoComment[]);
     setCommentsLoading(false);
+  }
+
+  function submitCommentAuthorName() {
+    const name = commentAuthorInput.trim();
+    if (!name) {
+      setCommentAuthorError('Anna nimi ennen kommentointia.');
+      return;
+    }
+    writeCommentAuthorName(name);
+    setCommentAuthorName(name);
+    setCommentAuthorInput('');
+    setCommentAuthorError(null);
+    setCommentError(null);
   }
 
   async function loadReactions(photoId: string): Promise<PhotoReaction[]> {
@@ -996,13 +1052,23 @@ export default function App() {
   async function submitComment(photoId: string) {
     const body = commentInput.trim();
     if (!currentBabyId || !body) return;
+    if (!commentAuthorName) {
+      setCommentAuthorError('Anna nimi ennen kommentointia.');
+      return;
+    }
     setCommentError(null);
+    setCommentAuthorError(null);
     const { error } = await supabase
       .from('photo_comments')
-      .insert({ photo_id: photoId, baby_id: currentBabyId, body });
+      .insert({ photo_id: photoId, baby_id: currentBabyId, body, author_name: commentAuthorName });
     if (error) {
-      console.error('submitComment error:', error.message, error.details, error.hint);
-      setCommentError('Kommenttia ei voitu tallentaa. Tarkista yhteys ja yritä uudelleen.');
+      console.error('submitComment error:', {
+        code: error.code,
+        message: error.message,
+        details: error.details,
+        hint: error.hint,
+      });
+      setCommentError(getCommentFailureMessage(error, 'insert'));
       return;
     }
     setCommentInput('');
@@ -1012,14 +1078,20 @@ export default function App() {
   async function updateComment(commentId: string, photoId: string, newBody: string) {
     const body = newBody.trim();
     if (!currentBabyId || !body) return;
+    setCommentError(null);
     const { error } = await supabase
       .from('photo_comments')
       .update({ body })
       .eq('id', commentId)
       .eq('baby_id', currentBabyId);
     if (error) {
-      console.error('updateComment error:', error.message);
-      setCommentError('Kommentin muokkaus epäonnistui.');
+      console.error('updateComment error:', {
+        code: error.code,
+        message: error.message,
+        details: error.details,
+        hint: error.hint,
+      });
+      setCommentError(getCommentFailureMessage(error, 'update'));
       return;
     }
     setEditingCommentId(null);
@@ -1029,14 +1101,20 @@ export default function App() {
 
   async function deleteComment(commentId: string, photoId: string) {
     if (!currentBabyId) return;
+    setCommentError(null);
     const { error } = await supabase
       .from('photo_comments')
       .delete()
       .eq('id', commentId)
       .eq('baby_id', currentBabyId);
     if (error) {
-      console.error('deleteComment error:', error.message);
-      setCommentError('Kommentin poisto epäonnistui.');
+      console.error('deleteComment error:', {
+        code: error.code,
+        message: error.message,
+        details: error.details,
+        hint: error.hint,
+      });
+      setCommentError(getCommentFailureMessage(error, 'delete'));
       return;
     }
     setDeleteConfirmId(null);
@@ -1507,6 +1585,7 @@ export default function App() {
                           </div>
                         ) : (
                           <>
+                            <div className="comment-author">{c.author_name?.trim() ? c.author_name : 'Tuntematon'}</div>
                             <div className="comment-body">{c.body}</div>
                             <div className="comment-footer">
                               <span className="comment-time">{formatCommentTime(c.created_at)}</span>
@@ -1523,20 +1602,43 @@ export default function App() {
                 )}
               </div>
 
-              <div className="viewer-comment-input-row">
-                <input
-                  className="viewer-comment-input"
-                  value={commentInput}
-                  onChange={e => setCommentInput(e.target.value)}
-                  placeholder="Kirjoita kommentti…"
-                  onKeyDown={(e) => { if (e.key === 'Enter') void submitComment(modalPhoto.id); }}
-                />
-                <button
-                  className="viewer-comment-send"
-                  disabled={!commentInput.trim()}
-                  onClick={() => void submitComment(modalPhoto.id)}
-                >Lähetä</button>
-              </div>
+              {commentAuthorName ? (
+                <div className="viewer-comment-input-row">
+                  <input
+                    className="viewer-comment-input"
+                    value={commentInput}
+                    onChange={e => setCommentInput(e.target.value)}
+                    placeholder="Kirjoita kommentti…"
+                    onKeyDown={(e) => { if (e.key === 'Enter') void submitComment(modalPhoto.id); }}
+                  />
+                  <button
+                    className="viewer-comment-send"
+                    disabled={!commentInput.trim()}
+                    onClick={() => void submitComment(modalPhoto.id)}
+                  >Lähetä</button>
+                </div>
+              ) : (
+                <div className="viewer-comment-author-card">
+                  <div className="viewer-comment-author-title">Millä nimellä haluat näkyä kommenteissa?</div>
+                  <div className="viewer-comment-input-row">
+                    <input
+                      className="viewer-comment-input"
+                      value={commentAuthorInput}
+                      onChange={e => setCommentAuthorInput(e.target.value)}
+                      placeholder="Kirjoita nimesi…"
+                      onKeyDown={(e) => { if (e.key === 'Enter') submitCommentAuthorName(); }}
+                    />
+                    <button
+                      className="viewer-comment-send"
+                      disabled={!commentAuthorInput.trim()}
+                      onClick={submitCommentAuthorName}
+                    >Tallenna</button>
+                  </div>
+                  {commentAuthorError && (
+                    <div className="viewer-comment-error">{commentAuthorError}</div>
+                  )}
+                </div>
+              )}
               {commentError && (
                 <div className="viewer-comment-error">{commentError}</div>
               )}

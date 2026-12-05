@@ -57,6 +57,10 @@ Environment variables required:
 - `VITE_SUPABASE_URL` — your Supabase project URL
 - `VITE_SUPABASE_ANON_KEY` — your Supabase anon/public key
 
+Supabase migrations:
+
+- Apply SQL migrations from [supabase/migrations](./supabase/migrations/) to keep database policies in sync with the app.
+
 Security notes:
 
 - Never commit real keys to Git. Use the hosting provider's secret manager or environment settings.

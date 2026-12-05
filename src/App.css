@@ -1567,6 +1567,13 @@ body { background: linear-gradient(180deg,#f8f9ff 0%,#f2f6ff 100%); }
   border-bottom: none;
 }
 
+.comment-author {
+  font-size: 13px;
+  font-weight: 600;
+  color: #6B6B6B;
+  margin-bottom: 4px;
+}
+
 .comment-body {
   font-size: 15px;
   color: #111111;
@@ -1715,6 +1722,16 @@ body { background: linear-gradient(180deg,#f8f9ff 0%,#f2f6ff 100%); }
 .viewer-comment-send:disabled {
   opacity: 0.3;
   cursor: default;
+}
+
+.viewer-comment-author-card {
+  margin-bottom: 24px;
+}
+
+.viewer-comment-author-title {
+  font-size: 14px;
+  color: #6B6B6B;
+  margin-bottom: 8px;
 }
 
 /* ── Viewer actions ───────────────────────────────────────────── */

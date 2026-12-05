@@ -593,32 +593,30 @@ body {
   border-radius: 12px;
   background: #fff;
   padding: 10px;
-}
-
-.memory-picker {
-  margin-top: 8px;
-  max-height: 220px;
-  overflow: auto;
+  max-height: min(58dvh, 520px);
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.memory-picker {
+  min-height: 220px;
+  max-height: min(50dvh, 460px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 2px;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
 }
 
 .memory-active-line {
   font-size: 13px;
   color: var(--muted);
-}
-
-.memory-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.memory-group-title {
-  font-size: 12px;
-  color: var(--muted);
-  font-weight: 600;
 }
 
 .memory-option {
@@ -760,20 +758,20 @@ body {
 .memory-cards-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
 }
 
 .memory-card {
   border: 1px solid #efeff5;
-  border-radius: 14px;
+  border-radius: 16px;
   background: #fff;
-  padding: 8px;
+  padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   text-align: left;
   cursor: pointer;
-  box-shadow: var(--shadow-card);
+  box-shadow: 0 8px 18px rgba(20, 18, 40, 0.06);
   font-family: inherit;
 }
 
@@ -791,8 +789,8 @@ body {
 
 .memory-card-preview {
   width: 100%;
-  aspect-ratio: 1 / 1;
-  border-radius: 10px;
+  aspect-ratio: 4 / 5;
+  border-radius: 12px;
   overflow: hidden;
   display: grid;
   gap: 3px;
@@ -830,8 +828,8 @@ body {
 
 .memory-card-empty-icon {
   width: 100%;
-  aspect-ratio: 1 / 1;
-  border-radius: 10px;
+  aspect-ratio: 4 / 5;
+  border-radius: 12px;
   border: 1px dashed #dedeea;
   background: #f8f8fd;
   display: grid;
@@ -841,10 +839,11 @@ body {
 }
 
 .memory-card-label {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text);
   line-height: 1.3;
-  min-height: 34px;
+  min-height: 38px;
+  padding-inline: 2px;
 }
 
 .empty-title {
@@ -980,6 +979,10 @@ body {
   .viewer-panel {
     width: min(860px, 100%);
   }
+
+  .memory-picker {
+    max-height: min(54dvh, 520px);
+  }
 }
 
 @media (min-width: 768px) {
@@ -995,5 +998,15 @@ body {
     border-radius: 0;
     background: transparent;
     backdrop-filter: none;
+  }
+}
+
+@media (max-width: 599px) {
+  .memory-picker-panel {
+    max-height: min(62dvh, 560px);
+  }
+
+  .memory-picker {
+    max-height: min(54dvh, 500px);
   }
 }

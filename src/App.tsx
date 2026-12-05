@@ -42,54 +42,78 @@ type SupabaseErrorShape = {
 type MainTab = "photos" | "favorites" | "memories";
 
 const REACTION_EMOJIS = ["❤️", "😍", "🥰", "😂"] as const;
-const MEMORY_GROUPS = [
-  {
-    ageGroup: "0–1 vuotta",
-    items: [
-      "Ensimmäinen kuva",
-      "Ensimmäinen päivä kotona",
-      "Ensimmäinen hymy",
-      "Ensimmäinen nauru",
-      "Ensimmäinen hammas",
-      "Ensimmäinen kiinteä ruoka",
-      "Ensimmäinen kääntyminen",
-      "Ensimmäinen ryömiminen",
-      "Ensimmäinen konttaaminen",
-      "Ensimmäinen seisomaan nousu",
-      "Ensimmäiset askeleet",
-      "Ensimmäinen syntymäpäivä",
-    ],
-  },
-  {
-    ageGroup: "1–2 vuotta",
-    items: [
-      "Oppi kävelemään",
-      "Ensimmäiset sanat",
-      "Ensimmäiset lauseet",
-      "Ensimmäinen juoksu",
-      "Ensimmäinen piirustus",
-      "Ensimmäinen potalla käynti",
-      "Ensimmäinen päiväkotipäivä",
-      "Ensimmäinen yö omassa sängyssä",
-      "Toinen syntymäpäivä",
-    ],
-  },
-  {
-    ageGroup: "2–3 vuotta",
-    items: [
-      "Oppi hyppäämään",
-      "Oppi pukemaan itse",
-      "Oppi syömään itse",
-      "Ensimmäinen ystävä",
-      "Ensimmäinen retki",
-      "Ensimmäinen uimakerta",
-      "Ensimmäinen pyöräilykokemus",
-      "Ensimmäinen harrastus",
-      "Kolmas syntymäpäivä",
-    ],
-  },
+const MEMORY_TAGS = [
+  "Ensimmäinen kuva",
+  "Ensimmäinen päivä kotona",
+  "Ensimmäinen yö kotona",
+  "Ensimmäinen hymy",
+  "Ensimmäinen nauru",
+  "Ensimmäinen katsekontakti",
+  "Ensimmäinen kylpy",
+  "Ensimmäinen ruokailu",
+  "Ensimmäinen kiinteä ruoka",
+  "Ensimmäinen hammas",
+  "Ensimmäinen kääntyminen",
+  "Ensimmäinen ryömiminen",
+  "Ensimmäinen konttaaminen",
+  "Ensimmäinen seisomaan nousu",
+  "Ensimmäiset askeleet",
+  "Oppi kävelemään",
+  "Ensimmäinen juoksu",
+  "Oppi hyppäämään",
+  "Oppi pukemaan itse",
+  "Oppi syömään itse",
+  "Ensimmäinen sana",
+  "Ensimmäiset sanat",
+  "Ensimmäiset lauseet",
+  "Ensimmäinen lempilelu",
+  "Ensimmäinen piirustus",
+  "Ensimmäinen potalla käynti",
+  "Ensimmäinen hiustenleikkaus",
+  "Ensimmäinen retki",
+  "Ensimmäinen matka",
+  "Ensimmäinen yhteinen lomamatka",
+  "Ensimmäinen lentomatka",
+  "Ensimmäinen mökkireissu",
+  "Ensimmäinen uimareissu",
+  "Ensimmäinen uimakerta",
+  "Ensimmäinen leikkipuistokäynti",
+  "Ensimmäinen pyöräilykokemus",
+  "Ensimmäinen harrastus",
+  "Ensimmäinen ystävä",
+  "Ensimmäinen kohtaaminen eläimen kanssa",
+  "Ensimmäinen kerta isovanhempien kanssa",
+  "Ensimmäinen kerta kummien kanssa",
+  "Ensimmäinen päiväkotipäivä",
+  "Ensimmäinen päivä hoidossa",
+  "Ensimmäinen yö omassa sängyssä",
+  "Ensimmäinen syntymäpäivä",
+  "Toinen syntymäpäivä",
+  "Kolmas syntymäpäivä",
+  "Ensimmäinen joulu",
+  "Ensimmäinen juhannus",
+  "Ensimmäinen pääsiäinen",
+  "Ensimmäinen vappu",
+  "Ensimmäinen lumipäivä",
+  "Ensimmäinen pulkkamäki",
+  "Ensimmäinen piparkakku",
+  "Ensimmäinen marjaretki",
+  "Ensimmäinen metsäretki",
+  "Ensimmäinen eläintarhakäynti",
+  "Ensimmäinen museokäynti",
+  "Ensimmäinen laululeikki",
+  "Ensimmäinen tanssi",
+  "Ensimmäinen satutuokio",
+  "Ensimmäinen oma kirja",
+  "Ensimmäinen oma reppu",
+  "Ensimmäinen hammaslääkärikäynti",
+  "Ensimmäinen lääkärikäynti",
+  "Ensimmäinen pihaleikki",
+  "Ensimmäinen pyjama-aamu",
+  "Ensimmäinen yhteiskuva sisarusten kanssa",
+  "Ensimmäinen perhepotretti",
 ] as const;
-const MEMORY_LABEL_SET: Set<string> = new Set(MEMORY_GROUPS.flatMap((group) => [...group.items]));
+const MEMORY_LABEL_SET: Set<string> = new Set(MEMORY_TAGS);
 const SIGNED_URL_TTL_SECONDS = 12 * 60 * 60;
 const SIGNED_URL_REFRESH_GUARD_MS = 10 * 60 * 1000;
 const GALLERY_THUMBNAIL_WIDTH = 560;
@@ -1028,19 +1052,30 @@ export default function App() {
 
   const favoritePhotos = useMemo(() => photos.filter((p) => p.is_favorite), [photos]);
   const activePhotos = activeTab === "favorites" ? favoritePhotos : photos;
-  const memoryCategoryEntries = useMemo(() => {
-    const categories = MEMORY_GROUPS.flatMap((group) =>
-      group.items.map((label) => ({
-        key: label,
-        label,
-        ageGroup: group.ageGroup,
-        photos: photos
-          .filter((photo) => photo.memory_caption === label)
-          .sort((a, b) => b.photo_date.localeCompare(a.photo_date)),
-      }))
-    );
-    return { categories };
+  const memoryTagOptions = useMemo(() => {
+    const dynamicExisting = photos
+      .map((photo) => (photo.memory_caption ?? "").trim())
+      .filter((label) => label.length > 0 && !MEMORY_LABEL_SET.has(label))
+      .filter((label, index, list) => list.indexOf(label) === index);
+    return [...MEMORY_TAGS, ...dynamicExisting];
   }, [photos]);
+  const memoryTagSet = useMemo(() => new Set(memoryTagOptions), [memoryTagOptions]);
+  const memoryEntries = useMemo(() => {
+    const entries = memoryTagOptions.map((label, index) => ({
+      key: label,
+      label,
+      index,
+      photos: photos
+        .filter((photo) => photo.memory_caption === label)
+        .sort((a, b) => b.photo_date.localeCompare(a.photo_date)),
+    }));
+    return [...entries].sort((a, b) => {
+      const aHasPhotos = a.photos.length > 0;
+      const bHasPhotos = b.photos.length > 0;
+      if (aHasPhotos !== bHasPhotos) return aHasPhotos ? -1 : 1;
+      return a.index - b.index;
+    });
+  }, [memoryTagOptions, photos]);
 
   const groupedPhotos = useMemo(() => {
     const groups: Array<{ key: string; label: string; photos: PhotoRecord[] }> = [];
@@ -1069,19 +1104,8 @@ export default function App() {
   function renderGallery() {
     if (photosLoading) return <div className="empty-state">Ladataan kuvia…</div>;
     if (activeTab === "memories") {
-      const categorizedMemories = MEMORY_GROUPS.map((group) => ({
-        ...group,
-        entries: group.items.map((label) => {
-          const entry = memoryCategoryEntries.categories.find((category) => category.key === label);
-          return {
-            key: label,
-            label,
-            photos: entry?.photos ?? [],
-          };
-        }),
-      }));
-      const mappedCount = memoryCategoryEntries.categories.filter((entry) => entry.photos.length > 0).length;
-      const mappedPhotoCount = memoryCategoryEntries.categories.reduce((total, entry) => total + entry.photos.length, 0);
+      const mappedCount = memoryEntries.filter((entry) => entry.photos.length > 0).length;
+      const mappedPhotoCount = memoryEntries.reduce((total, entry) => total + entry.photos.length, 0);
 
       return (
         <div className="gallery-sections">
@@ -1092,56 +1116,47 @@ export default function App() {
                 {mappedCount} muistoa, {mappedPhotoCount} kuvaa
               </span>
             </header>
+            <div className="memory-cards-grid">
+              {memoryEntries.map((entry) => {
+                const hasPhotos = entry.photos.length > 0;
+                const previewPhotos = entry.photos.slice(0, 3);
+                return (
+                  <button
+                    key={entry.key}
+                    className={`memory-card ${hasPhotos ? "filled" : "empty"}`}
+                    onClick={() => {
+                      if (!hasPhotos) return;
+                      openViewer(entry.photos, 0);
+                    }}
+                    disabled={!hasPhotos}
+                  >
+                    {hasPhotos ? (
+                      <div className={`memory-card-preview count-${previewPhotos.length}`}>
+                        {previewPhotos.map((photo) =>
+                          photo.photo_thumb_url ? (
+                            <img
+                              key={photo.id}
+                              src={photo.photo_thumb_url}
+                              alt={formatPhotoDate(photo.photo_date)}
+                              loading="lazy"
+                              decoding="async"
+                            />
+                          ) : (
+                            <div key={photo.id} className="memory-card-preview-placeholder" />
+                          )
+                        )}
+                      </div>
+                    ) : (
+                      <div className="memory-card-empty-icon" aria-hidden="true">
+                        📷
+                      </div>
+                    )}
+                    <div className="memory-card-label">{entry.label}</div>
+                  </button>
+                );
+              })}
+            </div>
           </section>
-
-          {categorizedMemories.map((group) => (
-            <section key={group.ageGroup} className="month-section">
-              <header className="month-header">
-                <h2>{group.ageGroup}</h2>
-                <span>{group.entries.length} muistoa</span>
-              </header>
-              <div className="memory-cards-grid">
-                {group.entries.map((entry) => {
-                  const hasPhotos = entry.photos.length > 0;
-                  const previewPhotos = entry.photos.slice(0, 3);
-                  return (
-                    <button
-                      key={entry.key}
-                      className={`memory-card ${hasPhotos ? "filled" : "empty"}`}
-                      onClick={() => {
-                        if (!hasPhotos) return;
-                        openViewer(entry.photos, 0);
-                      }}
-                      disabled={!hasPhotos}
-                    >
-                      {hasPhotos ? (
-                        <div className={`memory-card-preview count-${previewPhotos.length}`}>
-                          {previewPhotos.map((photo) =>
-                            photo.photo_thumb_url ? (
-                              <img
-                                key={photo.id}
-                                src={photo.photo_thumb_url}
-                                alt={formatPhotoDate(photo.photo_date)}
-                                loading="lazy"
-                                decoding="async"
-                              />
-                            ) : (
-                              <div key={photo.id} className="memory-card-preview-placeholder" />
-                            )
-                          )}
-                        </div>
-                      ) : (
-                        <div className="memory-card-empty-icon" aria-hidden="true">
-                          📷
-                        </div>
-                      )}
-                      <div className="memory-card-label">{entry.label}</div>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          ))}
         </div>
       );
     }
@@ -1439,34 +1454,29 @@ export default function App() {
 
               {memoryPickerOpen && (
                 <div className="memory-picker-panel">
-                {(currentPhoto.memory_caption ?? "").trim() && (
-                  <div className="memory-active-line">
-                    Muisto: <strong>{currentPhoto.memory_caption}</strong>
-                  </div>
-                )}
-                {!MEMORY_LABEL_SET.has((currentPhoto.memory_caption ?? "").trim()) && (currentPhoto.memory_caption ?? "").trim() && (
-                  <div className="memory-legacy-note">Aiempi muisto: {currentPhoto.memory_caption}</div>
-                )}
-                <div className="memory-picker">
-                  <button className="memory-option clear" disabled={memorySaving} onClick={() => void selectMemory(currentPhoto, null)}>
-                    Poista muistovalinta
-                  </button>
-                  {MEMORY_GROUPS.map((group) => (
-                    <div key={group.ageGroup} className="memory-group">
-                      <div className="memory-group-title">{group.ageGroup}</div>
-                      {group.items.map((memoryLabel) => (
-                        <button
-                          key={memoryLabel}
-                          className={`memory-option ${currentPhoto.memory_caption === memoryLabel ? "selected" : ""}`}
-                          disabled={memorySaving}
-                          onClick={() => void selectMemory(currentPhoto, memoryLabel)}
-                        >
-                          {memoryLabel}
-                        </button>
-                      ))}
+                  {(currentPhoto.memory_caption ?? "").trim() && (
+                    <div className="memory-active-line">
+                      Muisto: <strong>{currentPhoto.memory_caption}</strong>
                     </div>
-                  ))}
-                </div>
+                  )}
+                  {!memoryTagSet.has((currentPhoto.memory_caption ?? "").trim()) && (currentPhoto.memory_caption ?? "").trim() && (
+                    <div className="memory-legacy-note">Aiempi muisto: {currentPhoto.memory_caption}</div>
+                  )}
+                  <div className="memory-picker">
+                    <button className="memory-option clear" disabled={memorySaving} onClick={() => void selectMemory(currentPhoto, null)}>
+                      Poista muistovalinta
+                    </button>
+                    {memoryTagOptions.map((memoryLabel) => (
+                      <button
+                        key={memoryLabel}
+                        className={`memory-option ${currentPhoto.memory_caption === memoryLabel ? "selected" : ""}`}
+                        disabled={memorySaving}
+                        onClick={() => void selectMemory(currentPhoto, memoryLabel)}
+                      >
+                        {memoryLabel}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 

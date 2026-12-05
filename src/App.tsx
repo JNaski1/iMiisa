@@ -12,7 +12,8 @@ type PhotoRecord = {
   id: string;
   photo_date: string;
   photo_path: string;
-  photo_url?: string;
+  photo_thumb_url?: string;
+  photo_full_url?: string;
   is_favorite: boolean;
   memory_caption: string | null;
 };
@@ -41,6 +42,110 @@ type SupabaseErrorShape = {
 type MainTab = "photos" | "favorites" | "memories";
 
 const REACTION_EMOJIS = ["❤️", "😍", "🥰", "😂"] as const;
+const MEMORY_GROUPS = [
+  {
+    ageGroup: "0–1 vuotta",
+    items: [
+      "Ensimmäinen kuva",
+      "Ensimmäinen päivä kotona",
+      "Ensimmäinen hymy",
+      "Ensimmäinen nauru",
+      "Ensimmäinen hammas",
+      "Ensimmäinen kiinteä ruoka",
+      "Ensimmäinen kääntyminen",
+      "Ensimmäinen ryömiminen",
+      "Ensimmäinen konttaaminen",
+      "Ensimmäinen seisomaan nousu",
+      "Ensimmäiset askeleet",
+      "Ensimmäinen syntymäpäivä",
+    ],
+  },
+  {
+    ageGroup: "1–2 vuotta",
+    items: [
+      "Oppi kävelemään",
+      "Ensimmäiset sanat",
+      "Ensimmäiset lauseet",
+      "Ensimmäinen juoksu",
+      "Ensimmäinen piirustus",
+      "Ensimmäinen potalla käynti",
+      "Ensimmäinen päiväkotipäivä",
+      "Ensimmäinen yö omassa sängyssä",
+      "Toinen syntymäpäivä",
+    ],
+  },
+  {
+    ageGroup: "2–3 vuotta",
+    items: [
+      "Oppi hyppäämään",
+      "Oppi pukemaan itse",
+      "Oppi syömään itse",
+      "Ensimmäinen ystävä",
+      "Ensimmäinen retki",
+      "Ensimmäinen uimakerta",
+      "Ensimmäinen pyöräilykokemus",
+      "Ensimmäinen harrastus",
+      "Kolmas syntymäpäivä",
+    ],
+  },
+] as const;
+const MEMORY_LABEL_SET: Set<string> = new Set(MEMORY_GROUPS.flatMap((group) => [...group.items]));
+const SIGNED_URL_TTL_SECONDS = 12 * 60 * 60;
+const SIGNED_URL_REFRESH_GUARD_MS = 10 * 60 * 1000;
+const GALLERY_THUMBNAIL_WIDTH = 560;
+const THUMBNAIL_CACHE_VERSION = "thumb-v3";
+type SignedUrlVariant = "thumb" | "full";
+
+function getSignedUrlCacheKey(path: string, variant: SignedUrlVariant) {
+  if (variant === "thumb") return `${THUMBNAIL_CACHE_VERSION}:${path}`;
+  return `${variant}:${path}`;
+}
+
+function readCachedSignedUrl(
+  cache: Map<string, { url: string; expiry: number }>,
+  path: string,
+  variant: SignedUrlVariant
+) {
+  const cached = cache.get(getSignedUrlCacheKey(path, variant));
+  if (!cached) return null;
+  if (cached.expiry < Date.now() + SIGNED_URL_REFRESH_GUARD_MS) return null;
+  return cached.url;
+}
+
+async function getSignedUrlForPath(
+  cache: Map<string, { url: string; expiry: number }>,
+  path: string,
+  variant: SignedUrlVariant
+) {
+  const nowMs = Date.now();
+  const key = getSignedUrlCacheKey(path, variant);
+  const cached = cache.get(key);
+  if (cached && cached.expiry > nowMs + SIGNED_URL_REFRESH_GUARD_MS) return cached.url;
+
+  try {
+    const options =
+      variant === "thumb"
+        ? {
+            transform: {
+              width: GALLERY_THUMBNAIL_WIDTH,
+              resize: "contain" as const,
+              quality: 72,
+            },
+          }
+        : undefined;
+    const { data } = await supabase.storage
+      .from("daily-photos")
+      .createSignedUrl(path, SIGNED_URL_TTL_SECONDS, options);
+    const signed = data?.signedUrl ?? null;
+    if (signed) {
+      cache.set(key, { url: signed, expiry: nowMs + SIGNED_URL_TTL_SECONDS * 1000 });
+    }
+    return signed;
+  } catch (error) {
+    console.error("signed url error", error);
+    return cached?.url ?? null;
+  }
+}
 
 function getDateKey(date: Date) {
   const year = date.getFullYear();
@@ -197,6 +302,7 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const signedUrlCache = useRef<Map<string, { url: string; expiry: number }>>(new Map());
+  const photosLoadToken = useRef(0);
 
   const [viewerOpen, setViewerOpen] = useState(false);
   const [viewerList, setViewerList] = useState<PhotoRecord[]>([]);
@@ -206,6 +312,7 @@ export default function App() {
 
   const [reactions, setReactions] = useState<PhotoReaction[]>([]);
   const [allReactions, setAllReactions] = useState<Record<string, PhotoReaction[]>>({});
+  const [allCommentCounts, setAllCommentCounts] = useState<Record<string, number>>({});
   const [reactionError, setReactionError] = useState<string | null>(null);
 
   const [comments, setComments] = useState<PhotoComment[]>([]);
@@ -220,8 +327,8 @@ export default function App() {
   const [commentAuthorInput, setCommentAuthorInput] = useState("");
   const [commentAuthorError, setCommentAuthorError] = useState<string | null>(null);
 
-  const [memoryDraft, setMemoryDraft] = useState("");
   const [memorySaving, setMemorySaving] = useState(false);
+  const [memoryPickerOpen, setMemoryPickerOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [nameDialogOpen, setNameDialogOpen] = useState(false);
   const [profileNameInput, setProfileNameInput] = useState("");
@@ -250,11 +357,9 @@ export default function App() {
     })();
   }, [authenticated]);
 
-  useEffect(() => {
-    if (!authenticated || !currentBabyId) return;
-    void loadAllPhotos();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authenticated, currentBabyId]);
+  function changeTab(tab: MainTab) {
+    setActiveTab(tab);
+  }
 
   async function handleUnlock() {
     const babyId = selectedBabyId;
@@ -312,6 +417,7 @@ export default function App() {
     setPinError(null);
     setPhotos([]);
     setAllReactions({});
+    setAllCommentCounts({});
     setViewerOpen(false);
   }
 
@@ -335,95 +441,57 @@ export default function App() {
     setNameDialogOpen(false);
   }
 
-  async function getSignedUrlForPath(path: string) {
-    const nowMs = Date.now();
-    const cached = signedUrlCache.current.get(path);
-    if (cached && cached.expiry > nowMs + 5 * 60 * 1000) return cached.url;
+  function mergePhotoUrls(photoId: string, urls: { thumb?: string | null; full?: string | null }) {
+    if (!urls.thumb && !urls.full) return;
+    setPhotos((prev) =>
+      prev.map((photo) =>
+        photo.id === photoId
+          ? {
+              ...photo,
+              photo_thumb_url: urls.thumb ?? photo.photo_thumb_url,
+              photo_full_url: urls.full ?? photo.photo_full_url,
+            }
+          : photo
+      )
+    );
+    setViewerList((prev) =>
+      prev.map((photo) =>
+        photo.id === photoId
+          ? {
+              ...photo,
+              photo_thumb_url: urls.thumb ?? photo.photo_thumb_url,
+              photo_full_url: urls.full ?? photo.photo_full_url,
+            }
+          : photo
+      )
+    );
+  }
 
-    try {
-      const { data } = await supabase.storage.from("daily-photos").createSignedUrl(path, 60 * 60);
-      const signed = data?.signedUrl ?? null;
-      if (signed) {
-        signedUrlCache.current.set(path, { url: signed, expiry: nowMs + 60 * 60 * 1000 });
-      }
-      return signed;
-    } catch (error) {
-      console.error("signed url error", error);
-      return cached?.url ?? null;
+  async function hydrateThumbnailUrls(loadToken: number, rows: PhotoRecord[]) {
+    const pending = rows.filter((row) => !row.photo_thumb_url);
+    const chunkSize = 10;
+
+    for (let i = 0; i < pending.length; i += chunkSize) {
+      if (photosLoadToken.current !== loadToken) return;
+      const chunk = pending.slice(i, i + chunkSize);
+      const signedChunk = await Promise.all(
+        chunk.map(async (row) => ({
+          id: row.id,
+          url: await getSignedUrlForPath(signedUrlCache.current, row.photo_path, "thumb"),
+        }))
+      );
+      if (photosLoadToken.current !== loadToken) return;
+      signedChunk.forEach((entry) => {
+        if (entry.url) mergePhotoUrls(entry.id, { thumb: entry.url });
+      });
     }
   }
 
-  async function loadAllPhotos() {
-    if (!currentBabyId) return;
-    setPhotosLoading(true);
-    setPhotoError(null);
-    try {
-      const { data, error } = await supabase
-        .from("daily_photos")
-        .select("*")
-        .eq("baby_id", currentBabyId)
-        .order("photo_date", { ascending: false });
-
-      if (error) {
-        console.error("loadAllPhotos error", error);
-        setPhotos([]);
-        setPhotoError("Kuvien lataus epäonnistui.");
-        setPhotosLoading(false);
-        return;
-      }
-
-      const rows = (data ?? []) as Array<Record<string, unknown>>;
-      if (rows.length === 0) {
-        setPhotos([]);
-        setAllReactions({});
-        setPhotosLoading(false);
-        return;
-      }
-
-      const nowMs = Date.now();
-      const ttl = 60 * 60;
-      const uncachedPaths = rows
-        .map((r) => String(r.photo_path ?? ""))
-        .filter((path) => {
-          if (!path) return false;
-          const cached = signedUrlCache.current.get(path);
-          return !cached || cached.expiry < nowMs + 5 * 60 * 1000;
-        });
-
-      if (uncachedPaths.length > 0) {
-        try {
-          const { data: signedRows } = await supabase.storage.from("daily-photos").createSignedUrls(uncachedPaths, ttl);
-          (signedRows ?? []).forEach((row) => {
-            if (row.signedUrl && row.path) {
-              signedUrlCache.current.set(row.path, { url: row.signedUrl, expiry: nowMs + ttl * 1000 });
-            }
-          });
-        } catch (error) {
-          console.error("bulk signed url error", error);
-        }
-      }
-
-      const mapped: PhotoRecord[] = rows.map((r) => {
-        const path = String(r.photo_path ?? "");
-        return {
-          id: String(r.id),
-          photo_date: String(r.photo_date),
-          photo_path: path,
-          photo_url: signedUrlCache.current.get(path)?.url,
-          is_favorite: Boolean(r.is_favorite),
-          memory_caption: typeof r.memory_caption === "string" ? r.memory_caption : null,
-        };
-      });
-
-      setPhotos(mapped);
-      await loadAllReactions(mapped.map((p) => p.id));
-    } catch (error) {
-      console.error("loadAllPhotos failed", error);
-      setPhotos([]);
-      setPhotoError("Kuvien lataus epäonnistui.");
-    } finally {
-      setPhotosLoading(false);
-    }
+  async function ensureViewerFullUrl(photo: PhotoRecord) {
+    if (photo.photo_full_url) return;
+    const fullUrl = await getSignedUrlForPath(signedUrlCache.current, photo.photo_path, "full");
+    if (!fullUrl) return;
+    mergePhotoUrls(photo.id, { full: fullUrl });
   }
 
   async function loadAllReactions(photoIds: string[]) {
@@ -454,6 +522,112 @@ export default function App() {
 
     setAllReactions(map);
   }
+
+  async function loadAllCommentCounts(photoIds: string[]) {
+    if (!currentBabyId || photoIds.length === 0) {
+      setAllCommentCounts({});
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from("photo_comments")
+      .select("photo_id")
+      .in("photo_id", photoIds)
+      .eq("baby_id", currentBabyId);
+
+    if (error) {
+      console.error("loadAllCommentCounts error:", error.message, error.code, error.details);
+      return;
+    }
+
+    const counts: Record<string, number> = {};
+    photoIds.forEach((id) => {
+      counts[id] = 0;
+    });
+    (data ?? []).forEach((row) => {
+      counts[row.photo_id] = (counts[row.photo_id] ?? 0) + 1;
+    });
+    setAllCommentCounts(counts);
+  }
+
+  async function loadAllPhotos() {
+    if (!currentBabyId) return;
+    const loadToken = ++photosLoadToken.current;
+    setPhotosLoading(true);
+    setPhotoError(null);
+    try {
+      const { data, error } = await supabase
+        .from("daily_photos")
+        .select("*")
+        .eq("baby_id", currentBabyId)
+        .order("photo_date", { ascending: false });
+
+      if (error) {
+        console.error("loadAllPhotos error", error);
+        setPhotos([]);
+        setPhotoError("Kuvien lataus epäonnistui.");
+        return;
+      }
+
+      const rows = (data ?? []) as Array<Record<string, unknown>>;
+      if (rows.length === 0) {
+        setPhotos([]);
+        setAllReactions({});
+        setAllCommentCounts({});
+        return;
+      }
+
+      const mapped: PhotoRecord[] = rows.map((r) => {
+        const path = String(r.photo_path ?? "");
+        return {
+          id: String(r.id),
+          photo_date: String(r.photo_date),
+          photo_path: path,
+          photo_thumb_url: readCachedSignedUrl(signedUrlCache.current, path, "thumb") ?? undefined,
+          photo_full_url: readCachedSignedUrl(signedUrlCache.current, path, "full") ?? undefined,
+          is_favorite: Boolean(r.is_favorite),
+          memory_caption: typeof r.memory_caption === "string" ? r.memory_caption : null,
+        };
+      });
+
+      const firstBatch = mapped.slice(0, 8).filter((row) => !row.photo_thumb_url);
+      if (firstBatch.length > 0) {
+        const signedFirstBatch = await Promise.all(
+          firstBatch.map(async (row) => ({
+            id: row.id,
+            url: await getSignedUrlForPath(signedUrlCache.current, row.photo_path, "thumb"),
+          }))
+        );
+        signedFirstBatch.forEach((entry) => {
+          if (!entry.url) return;
+          const target = mapped.find((row) => row.id === entry.id);
+          if (target) target.photo_thumb_url = entry.url;
+        });
+      }
+
+      if (photosLoadToken.current !== loadToken) return;
+      setPhotos(mapped);
+      const photoIds = mapped.map((p) => p.id);
+      void hydrateThumbnailUrls(loadToken, mapped);
+      void loadAllReactions(photoIds);
+      void loadAllCommentCounts(photoIds);
+    } catch (error) {
+      console.error("loadAllPhotos failed", error);
+      setPhotos([]);
+      setPhotoError("Kuvien lataus epäonnistui.");
+    } finally {
+      if (photosLoadToken.current === loadToken) {
+        setPhotosLoading(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (!authenticated || !currentBabyId) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadAllPhotos();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authenticated, currentBabyId]);
 
   async function loadReactions(photoId: string): Promise<PhotoReaction[]> {
     if (!currentBabyId) return [];
@@ -535,7 +709,9 @@ export default function App() {
       setCommentsLoading(false);
       return;
     }
-    setComments((data ?? []) as PhotoComment[]);
+    const loaded = (data ?? []) as PhotoComment[];
+    setComments(loaded);
+    setAllCommentCounts((prev) => ({ ...prev, [photoId]: loaded.length }));
     setCommentsLoading(false);
   }
 
@@ -670,12 +846,13 @@ export default function App() {
 
       if (error) throw error;
 
-      const signed = await getSignedUrlForPath(path);
+      const signedThumb = await getSignedUrlForPath(signedUrlCache.current, path, "thumb");
       const fresh: PhotoRecord = {
         id: data?.id ?? "",
         photo_date: dateKey,
         photo_path: path,
-        photo_url: signed ?? undefined,
+        photo_thumb_url: signedThumb ?? undefined,
+        photo_full_url: undefined,
         is_favorite: Boolean(data?.is_favorite),
         memory_caption: typeof data?.memory_caption === "string" ? data.memory_caption : null,
       };
@@ -714,6 +891,11 @@ export default function App() {
         delete next[photo.id];
         return next;
       });
+      setAllCommentCounts((prev) => {
+        const next = { ...prev };
+        delete next[photo.id];
+        return next;
+      });
       setViewerOpen(false);
       setDeleteConfirmOpen(false);
       setPhotoMessage("Kuva poistettu");
@@ -748,15 +930,14 @@ export default function App() {
     setViewerList((prev) => prev.map((p) => (p.id === photo.id ? { ...p, is_favorite: nextValue } : p)));
   }
 
-  async function saveMemory(photo: PhotoRecord) {
+  async function selectMemory(photo: PhotoRecord, memoryLabel: string | null) {
     if (!currentBabyId) return;
     setPhotoError(null);
     setMemorySaving(true);
-    const cleaned = memoryDraft.trim();
 
     const { error } = await supabase
       .from("daily_photos")
-      .update({ memory_caption: cleaned ? cleaned : null })
+      .update({ memory_caption: memoryLabel })
       .eq("id", photo.id)
       .eq("baby_id", currentBabyId);
 
@@ -772,17 +953,19 @@ export default function App() {
       return;
     }
 
-    setPhotos((prev) => prev.map((p) => (p.id === photo.id ? { ...p, memory_caption: cleaned || null } : p)));
-    setViewerList((prev) => prev.map((p) => (p.id === photo.id ? { ...p, memory_caption: cleaned || null } : p)));
+    setPhotos((prev) => prev.map((p) => (p.id === photo.id ? { ...p, memory_caption: memoryLabel } : p)));
+    setViewerList((prev) => prev.map((p) => (p.id === photo.id ? { ...p, memory_caption: memoryLabel } : p)));
+    setMemoryPickerOpen(false);
   }
 
   function prepareViewerForPhoto(photo: PhotoRecord) {
     setDeleteConfirmOpen(false);
+    setMemoryPickerOpen(false);
     setEditingCommentId(null);
     setDeleteCommentId(null);
     setCommentError(null);
     setReactionError(null);
-    setMemoryDraft(photo.memory_caption ?? "");
+    void ensureViewerFullUrl(photo);
     void loadComments(photo.id);
     void loadReactions(photo.id);
   }
@@ -793,6 +976,10 @@ export default function App() {
     setViewerList(list);
     setViewerIndex(index);
     setViewerOpen(true);
+    const prev = list[index - 1];
+    const next = list[index + 1];
+    if (prev) void ensureViewerFullUrl(prev);
+    if (next) void ensureViewerFullUrl(next);
     prepareViewerForPhoto(target);
   }
 
@@ -802,6 +989,10 @@ export default function App() {
     if (next < 0 || next >= viewerList.length) return;
     const target = viewerList[next];
     setViewerIndex(next);
+    const prev = viewerList[next - 1];
+    const following = viewerList[next + 1];
+    if (prev) void ensureViewerFullUrl(prev);
+    if (following) void ensureViewerFullUrl(following);
     prepareViewerForPhoto(target);
   }
 
@@ -822,12 +1013,20 @@ export default function App() {
   }
 
   const favoritePhotos = useMemo(() => photos.filter((p) => p.is_favorite), [photos]);
-  const memoryPhotos = useMemo(
-    () => photos.filter((p) => (p.memory_caption ?? "").trim().length > 0),
-    [photos]
-  );
-
-  const activePhotos = activeTab === "photos" ? photos : activeTab === "favorites" ? favoritePhotos : memoryPhotos;
+  const activePhotos = activeTab === "favorites" ? favoritePhotos : photos;
+  const memoryCategoryEntries = useMemo(() => {
+    const categories = MEMORY_GROUPS.flatMap((group) =>
+      group.items.map((label) => ({
+        key: label,
+        label,
+        ageGroup: group.ageGroup,
+        photos: photos
+          .filter((photo) => photo.memory_caption === label)
+          .sort((a, b) => b.photo_date.localeCompare(a.photo_date)),
+      }))
+    );
+    return { categories };
+  }, [photos]);
 
   const groupedPhotos = useMemo(() => {
     const groups: Array<{ key: string; label: string; photos: PhotoRecord[] }> = [];
@@ -855,6 +1054,84 @@ export default function App() {
 
   function renderGallery() {
     if (photosLoading) return <div className="empty-state">Ladataan kuvia…</div>;
+    if (activeTab === "memories") {
+      const categorizedMemories = MEMORY_GROUPS.map((group) => ({
+        ...group,
+        entries: group.items.map((label) => {
+          const entry = memoryCategoryEntries.categories.find((category) => category.key === label);
+          return {
+            key: label,
+            label,
+            photos: entry?.photos ?? [],
+          };
+        }),
+      }));
+      const mappedCount = memoryCategoryEntries.categories.filter((entry) => entry.photos.length > 0).length;
+      const mappedPhotoCount = memoryCategoryEntries.categories.reduce((total, entry) => total + entry.photos.length, 0);
+
+      return (
+        <div className="gallery-sections">
+          <section className="month-section memories-intro">
+            <header className="month-header memories-header">
+              <h2>Miisan muistot</h2>
+              <span>
+                {mappedCount} muistoa, {mappedPhotoCount} kuvaa
+              </span>
+            </header>
+          </section>
+
+          {categorizedMemories.map((group) => (
+            <section key={group.ageGroup} className="month-section">
+              <header className="month-header">
+                <h2>{group.ageGroup}</h2>
+                <span>{group.entries.length} muistoa</span>
+              </header>
+              <div className="memory-cards-grid">
+                {group.entries.map((entry) => {
+                  const hasPhotos = entry.photos.length > 0;
+                  const previewPhotos = entry.photos.slice(0, 3);
+                  return (
+                    <button
+                      key={entry.key}
+                      className={`memory-card ${hasPhotos ? "filled" : "empty"}`}
+                      onClick={() => {
+                        if (!hasPhotos) return;
+                        openViewer(entry.photos, 0);
+                      }}
+                      disabled={!hasPhotos}
+                    >
+                      {hasPhotos ? (
+                        <div className={`memory-card-preview count-${previewPhotos.length}`}>
+                          {previewPhotos.map((photo) =>
+                            photo.photo_thumb_url ? (
+                              <img
+                                key={photo.id}
+                                src={photo.photo_thumb_url}
+                                alt={formatPhotoDate(photo.photo_date)}
+                                loading="lazy"
+                                decoding="async"
+                              />
+                            ) : (
+                              <div key={photo.id} className="memory-card-preview-placeholder" />
+                            )
+                          )}
+                        </div>
+                      ) : (
+                        <div className="memory-card-empty-icon" aria-hidden="true">
+                          📷
+                        </div>
+                      )}
+                      <div className="memory-card-label">{entry.label}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
+      );
+    }
+
     if (groupedPhotos.length === 0) {
       const emptyText =
         activeTab === "photos"
@@ -887,25 +1164,56 @@ export default function App() {
             <div className="photo-grid">
               {section.photos.map((photo) => {
                 const reactionsForPhoto = allReactions[photo.id] ?? [];
+                const commentCount = allCommentCounts[photo.id] ?? 0;
                 const indexInActive = activePhotos.findIndex((p) => p.id === photo.id);
+                const reactionBadges = REACTION_EMOJIS.map((emoji) => {
+                  const count = reactionsForPhoto.filter((reaction) => reaction.emoji === emoji).length;
+                  if (count === 0) return null;
+                  return (
+                    <span key={emoji} className="badge">
+                      {emoji} {count}
+                    </span>
+                  );
+                }).filter(Boolean);
                 return (
                   <button
                     key={photo.id}
                     className="photo-card"
                     onClick={() => openViewer(activePhotos, indexInActive)}
                   >
-                    {photo.photo_url ? (
-                      <img src={photo.photo_url} alt={formatPhotoDate(photo.photo_date)} loading="lazy" decoding="async" />
+                    <span
+                      className={`favorite-badge ${photo.is_favorite ? "active" : ""}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void toggleFavorite(photo);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          void toggleFavorite(photo);
+                        }
+                      }}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={photo.is_favorite ? "Poista suosikeista" : "Lisää suosikiksi"}
+                    >
+                      {photo.is_favorite ? "❤️" : "♡"}
+                    </span>
+                    {photo.photo_thumb_url ? (
+                      <img src={photo.photo_thumb_url} alt={formatPhotoDate(photo.photo_date)} loading="lazy" decoding="async" />
                     ) : (
                       <div className="photo-placeholder">Ladataan…</div>
                     )}
+                    {(reactionBadges.length > 0 || commentCount > 0) && (
+                      <div className="photo-badges overlay">
+                        {reactionBadges}
+                        {commentCount > 0 && <span className="badge">💬 {commentCount}</span>}
+                      </div>
+                    )}
                     <div className="photo-meta">
                       <span>{formatPhotoDate(photo.photo_date)}</span>
-                      <div className="photo-badges">
-                        {photo.is_favorite && <span className="badge">❤️</span>}
-                        {(photo.memory_caption ?? "").trim() && <span className="badge">📝</span>}
-                        {reactionsForPhoto.length > 0 && <span className="badge">😊 {reactionsForPhoto.length}</span>}
-                      </div>
+                      {(photo.memory_caption ?? "").trim() && <span className="photo-memory-label">{photo.memory_caption}</span>}
                     </div>
                   </button>
                 );
@@ -1033,13 +1341,13 @@ export default function App() {
         </section>
 
         <nav className="tabs">
-          <button className={`tab-btn ${activeTab === "photos" ? "active" : ""}`} onClick={() => setActiveTab("photos")}>
+          <button className={`tab-btn ${activeTab === "photos" ? "active" : ""}`} onClick={() => changeTab("photos")}>
             Kuvat
           </button>
-          <button className={`tab-btn ${activeTab === "favorites" ? "active" : ""}`} onClick={() => setActiveTab("favorites")}>
+          <button className={`tab-btn ${activeTab === "favorites" ? "active" : ""}`} onClick={() => changeTab("favorites")}>
             Suosikit
           </button>
-          <button className={`tab-btn ${activeTab === "memories" ? "active" : ""}`} onClick={() => setActiveTab("memories")}>
+          <button className={`tab-btn ${activeTab === "memories" ? "active" : ""}`} onClick={() => changeTab("memories")}>
             Muistot
           </button>
         </nav>
@@ -1051,8 +1359,12 @@ export default function App() {
         <div className="viewer-overlay">
           <div className="viewer-panel">
             <div className="viewer-image-wrap">
-              {currentPhoto.photo_url ? (
-                <img src={currentPhoto.photo_url} alt={formatPhotoDate(currentPhoto.photo_date)} className="viewer-image" />
+              {currentPhoto.photo_full_url || currentPhoto.photo_thumb_url ? (
+                <img
+                  src={currentPhoto.photo_full_url ?? currentPhoto.photo_thumb_url}
+                  alt={formatPhotoDate(currentPhoto.photo_date)}
+                  className="viewer-image"
+                />
               ) : (
                 <div className="viewer-image placeholder">Ladataan…</div>
               )}
@@ -1076,8 +1388,11 @@ export default function App() {
 
             <div className="viewer-body">
               <div className="viewer-actions">
-                <button className="chip-btn" onClick={() => void toggleFavorite(currentPhoto)}>
-                  {currentPhoto.is_favorite ? "Poista suosikeista" : "Lisää suosikiksi"}
+                <button className={`favorite-icon-btn ${currentPhoto.is_favorite ? "active" : ""}`} onClick={() => void toggleFavorite(currentPhoto)}>
+                  {currentPhoto.is_favorite ? "❤️" : "♡"}
+                </button>
+                <button className="chip-btn" onClick={() => setMemoryPickerOpen((prev) => !prev)}>
+                  📝 Muisto
                 </button>
                 <button className="chip-btn danger" onClick={() => setDeleteConfirmOpen(true)}>
                   Poista kuva
@@ -1099,18 +1414,38 @@ export default function App() {
               )}
 
               <div className="memory-box">
-                <label className="field-label">Muisto (vapaaehtoinen)</label>
-                <div className="memory-row">
-                  <input
-                    className="input"
-                    value={memoryDraft}
-                    onChange={(e) => setMemoryDraft(e.target.value)}
-                    placeholder="Esim. Ensimmäinen hammas"
-                  />
-                  <button className="primary-btn" disabled={memorySaving} onClick={() => void saveMemory(currentPhoto)}>
-                    Tallenna
-                  </button>
-                </div>
+                <label className="field-label">Valittu muisto</label>
+                <div className="memory-current">{currentPhoto.memory_caption?.trim() || "Ei valittua muistoa"}</div>
+                {memoryPickerOpen && (
+                  <div className="memory-picker">
+                    <button className="memory-option clear" disabled={memorySaving} onClick={() => void selectMemory(currentPhoto, null)}>
+                      Poista muistovalinta
+                    </button>
+                    {MEMORY_GROUPS.map((group) => (
+                      <div key={group.ageGroup} className="memory-group">
+                        <div className="memory-group-title">{group.ageGroup}</div>
+                        {group.items.map((memoryLabel) => (
+                          <button
+                            key={memoryLabel}
+                            className={`memory-option ${currentPhoto.memory_caption === memoryLabel ? "selected" : ""}`}
+                            disabled={memorySaving}
+                            onClick={() => void selectMemory(currentPhoto, memoryLabel)}
+                          >
+                            {memoryLabel}
+                          </button>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {!MEMORY_LABEL_SET.has((currentPhoto.memory_caption ?? "").trim()) && (currentPhoto.memory_caption ?? "").trim() && (
+                  <div className="memory-legacy-note">Aiempi muisto: {currentPhoto.memory_caption}</div>
+                )}
+              </div>
+              <div>
+                <button className="chip-btn" onClick={() => setMemoryPickerOpen((prev) => !prev)}>
+                  {memoryPickerOpen ? "Sulje muistovalikko" : "Avaa muistovalikko"}
+                </button>
               </div>
 
               <div className="viewer-reactions">

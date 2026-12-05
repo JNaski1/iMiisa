@@ -60,6 +60,7 @@ Environment variables required:
 Supabase migrations:
 
 - Apply SQL migrations from [supabase/migrations](./supabase/migrations/) to keep database policies in sync with the app.
+- For the photo diary views, ensure migrations adding `photo_comments.author_name`, `daily_photos.is_favorite`, and `daily_photos.memory_caption` are executed.
 
 Security notes:
 

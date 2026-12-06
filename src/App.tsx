@@ -680,6 +680,21 @@ export default function App() {
     };
   }, [viewerOpen]);
 
+  useEffect(() => {
+    if (!viewerOpen) return;
+    const vv = window.visualViewport;
+    if (!vv) return;
+    // When the iOS keyboard resizes the visual viewport, keep the focused field visible
+    const keepFocusedVisible = () => {
+      const el = document.activeElement;
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+        el.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+    };
+    vv.addEventListener("resize", keepFocusedVisible);
+    return () => vv.removeEventListener("resize", keepFocusedVisible);
+  }, [viewerOpen]);
+
   async function loadReactions(photoId: string): Promise<PhotoReaction[]> {
     if (!currentBabyId) return [];
     const { data, error } = await supabase

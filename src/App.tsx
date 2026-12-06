@@ -353,6 +353,7 @@ export default function App() {
 
   const [memorySaving, setMemorySaving] = useState(false);
   const [memoryPickerOpen, setMemoryPickerOpen] = useState(false);
+  const [memoryPhotoPickerLabel, setMemoryPhotoPickerLabel] = useState<string | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [nameDialogOpen, setNameDialogOpen] = useState(false);
   const [profileNameInput, setProfileNameInput] = useState("");
@@ -383,6 +384,10 @@ export default function App() {
 
   function changeTab(tab: MainTab) {
     setActiveTab(tab);
+    setProfileMenuOpen(false);
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    });
   }
 
   async function handleUnlock() {
@@ -996,8 +1001,8 @@ export default function App() {
     setViewerList((prev) => prev.map((p) => (p.id === photo.id ? { ...p, is_favorite: nextValue } : p)));
   }
 
-  async function selectMemory(photo: PhotoRecord, memoryLabel: string | null) {
-    if (!currentBabyId) return;
+  async function selectMemory(photo: PhotoRecord, memoryLabel: string | null): Promise<boolean> {
+    if (!currentBabyId) return false;
     setPhotoError(null);
     setMemorySaving(true);
 
@@ -1016,12 +1021,13 @@ export default function App() {
         hint: error.hint,
       });
       setPhotoError(getPhotoFeatureFailureMessage(error, "memory"));
-      return;
+      return false;
     }
 
     setPhotos((prev) => prev.map((p) => (p.id === photo.id ? { ...p, memory_caption: memoryLabel } : p)));
     setViewerList((prev) => prev.map((p) => (p.id === photo.id ? { ...p, memory_caption: memoryLabel } : p)));
     setMemoryPickerOpen(false);
+    return true;
   }
 
   function prepareViewerForPhoto(photo: PhotoRecord) {
@@ -1140,10 +1146,9 @@ export default function App() {
                     key={entry.key}
                     className={`memory-card ${hasPhotos ? "filled" : "empty"}`}
                     onClick={() => {
-                      if (!hasPhotos) return;
-                      openViewer(entry.photos, 0);
+                      setPhotoError(null);
+                      setMemoryPhotoPickerLabel(entry.label);
                     }}
-                    disabled={!hasPhotos}
                   >
                     {hasPhotos ? (
                       <div className={`memory-card-preview count-${previewPhotos.length}`}>
@@ -1428,6 +1433,89 @@ export default function App() {
 
         {renderGallery()}
       </main>
+
+      {memoryPhotoPickerLabel && (
+        <div
+          className="dialog-overlay memory-photo-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="memory-photo-picker-title"
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !memorySaving) setMemoryPhotoPickerLabel(null);
+          }}
+        >
+          <div className="memory-photo-dialog">
+            <div className="memory-photo-dialog-header">
+              <div>
+                <h2 id="memory-photo-picker-title">Liitä kuva muistiin</h2>
+                <p>{memoryPhotoPickerLabel}</p>
+              </div>
+              <button
+                className="ghost-btn memory-photo-cancel"
+                disabled={memorySaving}
+                onClick={() => setMemoryPhotoPickerLabel(null)}
+              >
+                Peruuta
+              </button>
+            </div>
+            <div className="memory-photo-help">Valitse kuva, jonka haluat yhdistää tähän muistiin.</div>
+            {photoError && <div className="error-text">{photoError}</div>}
+            {photos.length === 0 ? (
+              <div className="empty-state">
+                <div className="empty-title">Ei lisättäviä kuvia</div>
+                <div className="empty-text">Lisää ensin kuva kuvagalleriaan.</div>
+              </div>
+            ) : (
+              <div className="photo-grid memory-photo-grid">
+                {[...photos]
+                  .sort((a, b) => b.photo_date.localeCompare(a.photo_date))
+                  .map((photo) => {
+                    const linkedToMemory = photo.memory_caption === memoryPhotoPickerLabel;
+                    const linkedPhotos = photos
+                      .filter((candidate) => candidate.memory_caption === memoryPhotoPickerLabel)
+                      .sort((a, b) => b.photo_date.localeCompare(a.photo_date));
+                    return (
+                      <button
+                        key={photo.id}
+                        className={`photo-card ${linkedToMemory ? "selected" : ""}`}
+                        disabled={memorySaving}
+                        onClick={async () => {
+                          if (linkedToMemory) {
+                            const index = linkedPhotos.findIndex((candidate) => candidate.id === photo.id);
+                            setMemoryPhotoPickerLabel(null);
+                            openViewer(linkedPhotos, index);
+                            return;
+                          }
+                          const saved = await selectMemory(photo, memoryPhotoPickerLabel);
+                          if (saved) {
+                            setPhotoMessage(`Kuva lisättiin muistiin "${memoryPhotoPickerLabel}".`);
+                            setMemoryPhotoPickerLabel(null);
+                          }
+                        }}
+                        aria-label={
+                          linkedToMemory
+                            ? `Avaa ${formatPhotoDate(photo.photo_date)}, liitetty tähän muistiin`
+                            : `Liitä ${formatPhotoDate(photo.photo_date)} muistiin ${memoryPhotoPickerLabel}`
+                        }
+                      >
+                        {photo.photo_thumb_url ? (
+                          <img src={photo.photo_thumb_url} alt={formatPhotoDate(photo.photo_date)} loading="lazy" decoding="async" />
+                        ) : (
+                          <div className="photo-placeholder">Ladataan…</div>
+                        )}
+                        <div className="photo-meta">
+                          <span>{formatPhotoDate(photo.photo_date)}</span>
+                          {(photo.memory_caption ?? "").trim() && <span className="photo-memory-label">{photo.memory_caption}</span>}
+                        </div>
+                        {linkedToMemory && <div className="memory-photo-selected">Liitetty</div>}
+                      </button>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {viewerOpen && currentPhoto && (
         <div className="viewer-overlay">

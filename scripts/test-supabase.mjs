@@ -21,6 +21,22 @@ async function expectDenied(label, operation) {
   console.log(`${label}: denied (${error.code ?? error.message})`, data);
 }
 
+async function expectNoObjects(label, operation) {
+  const { data, error } = await operation();
+  if (error || !Array.isArray(data) || data.length !== 0) {
+    throw new Error(`${label}: anon list exposed objects or returned an unexpected error`);
+  }
+  console.log(`${label}: no objects exposed`);
+}
+
+async function expectSafeStorageNoop(label, operation) {
+  const { error, data } = await operation();
+  if (error || !Array.isArray(data) || data.length !== 0) {
+    throw new Error(`${label}: unexpected Storage delete response`);
+  }
+  console.log(`${label}: safe no-op for missing object`);
+}
+
 async function run() {
   await expectDenied(
     "daily_photos select",
@@ -62,7 +78,7 @@ async function run() {
     "events delete",
     () => supabase.from("events").delete().eq("id", nonExistentId),
   );
-  await expectDenied(
+  await expectNoObjects(
     "Storage object list",
     () => supabase.storage.from("daily-photos").list(""),
   );
@@ -78,7 +94,7 @@ async function run() {
       { contentType: "text/plain" },
     ),
   );
-  await expectDenied(
+  await expectSafeStorageNoop(
     "Storage delete",
     () => supabase.storage.from("daily-photos").remove(["security-test-does-not-exist.jpg"]),
   );

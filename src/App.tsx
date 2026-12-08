@@ -4,8 +4,10 @@ import {
   listBabies,
   loginWithPin,
   protectedRequest,
+  transcribeDiaryAudio,
   uploadPhoto,
   type ApiComment,
+  type ApiDayEntry,
   type ApiPhoto,
   type ApiReaction,
 } from "./lib/imiisaApi";
@@ -40,6 +42,15 @@ type PhotoReaction = {
   photo_id: string;
   emoji: string;
 };
+
+type JournalPhase =
+  | "ready"
+  | "recording"
+  | "transcribing"
+  | "processing"
+  | "review"
+  | "saving"
+  | "saved";
 
 type SupabaseErrorShape = {
   code?: string | null;
@@ -286,9 +297,14 @@ export default function App() {
   const [photosLoading, setPhotosLoading] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [photoMessage, setPhotoMessage] = useState<string | null>(null);
+  const [dayEntries, setDayEntries] = useState<ApiDayEntry[]>([]);
 
   const [uploadDate, setUploadDate] = useState<string>(() => getDateKey(new Date()));
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const pendingAudioRef = useRef<Blob | null>(null);
 
   const signedUrlCache = useRef<Map<string, string>>(new Map());
   const photosLoadToken = useRef(0);
@@ -323,6 +339,15 @@ export default function App() {
   const [nameDialogOpen, setNameDialogOpen] = useState(false);
   const [profileNameInput, setProfileNameInput] = useState("");
   const [profileNameError, setProfileNameError] = useState<string | null>(null);
+  const [journalOpen, setJournalOpen] = useState(false);
+  const [journalDate, setJournalDate] = useState("");
+  const [journalPhotoId, setJournalPhotoId] = useState<string | null>(null);
+  const [journalOriginal, setJournalOriginal] = useState("");
+  const [journalText, setJournalText] = useState("");
+  const [journalPhase, setJournalPhase] = useState<JournalPhase>("ready");
+  const [journalError, setJournalError] = useState<string | null>(null);
+  const [journalReplaceConfirm, setJournalReplaceConfirm] = useState(false);
+  const [journalDeleteConfirm, setJournalDeleteConfirm] = useState(false);
 
   useEffect(() => {
     if (authenticated) return;
@@ -385,6 +410,7 @@ export default function App() {
     setPinInput("");
     setPinError(null);
     setPhotos([]);
+    setDayEntries([]);
     setAllReactions({});
     setAllCommentCounts({});
     setViewerOpen(false);
@@ -401,6 +427,195 @@ export default function App() {
       logout();
     }
     return error;
+  }
+
+  async function loadDayEntries() {
+    if (!sessionToken) return;
+    try {
+      const entries = await protectedRequest<ApiDayEntry[]>(sessionToken, "list-day-entries");
+      setDayEntries(entries);
+    } catch (error) {
+      handleSessionError(error);
+      console.error("Päivämerkintöjen lataus epäonnistui:", error);
+    }
+  }
+
+  function stopMediaStream() {
+    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+    mediaStreamRef.current = null;
+    mediaRecorderRef.current = null;
+  }
+
+  function openJournal(date: string, photoId: string | null) {
+    const existing = dayEntries.find((entry) => entry.entry_date === date);
+    setJournalDate(date);
+    setJournalPhotoId(existing?.photo_id ?? photoId);
+    setJournalOriginal(existing?.original_transcript ?? "");
+    setJournalText(existing?.entry_text ?? "");
+    setJournalPhase(existing ? "review" : "ready");
+    setJournalError(null);
+    setJournalReplaceConfirm(false);
+    setJournalDeleteConfirm(false);
+    pendingAudioRef.current = null;
+    setJournalOpen(true);
+  }
+
+  function closeJournal() {
+    if (["recording", "transcribing", "processing", "saving"].includes(journalPhase)) return;
+    stopMediaStream();
+    audioChunksRef.current = [];
+    pendingAudioRef.current = null;
+    setJournalOpen(false);
+    setJournalError(null);
+  }
+
+  async function transcribePendingAudio(blob: Blob) {
+    if (!sessionToken) return;
+    pendingAudioRef.current = blob;
+    setJournalPhase("transcribing");
+    setJournalError(null);
+    try {
+      const result = await transcribeDiaryAudio(sessionToken, blob);
+      setJournalOriginal(result.transcript);
+      pendingAudioRef.current = null;
+      setJournalPhase("processing");
+      await summarizeJournalText(result.transcript);
+    } catch (error) {
+      handleSessionError(error);
+      setJournalPhase("ready");
+      if (error instanceof ImiisaApiError && error.code === "UNKNOWN_OPERATION") {
+        setJournalError("Päiväkirjan puheentunnistus ei ole vielä käytössä julkaistussa Edge Functionissa.");
+      } else {
+        setJournalError(
+          error instanceof ImiisaApiError
+            ? error.message
+            : "Sanelun muuttaminen tekstiksi epäonnistui. Tarkista yhteys ja yritä uudelleen."
+        );
+      }
+    }
+  }
+
+  async function startRecording() {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setJournalError("Tämä selain ei tue äänitallennusta.");
+      return;
+    }
+    setJournalError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"]
+        .find((candidate) => MediaRecorder.isTypeSupported(candidate));
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      mediaStreamRef.current = stream;
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) audioChunksRef.current.push(event.data);
+      };
+      recorder.onerror = () => {
+        stopMediaStream();
+        setJournalPhase("ready");
+        setJournalError("Sanelu keskeytyi. Äänitiedostoja ei tallennettu pysyvästi.");
+      };
+      recorder.onstop = () => {
+        const type = recorder.mimeType || audioChunksRef.current[0]?.type || "audio/webm";
+        const blob = new Blob(audioChunksRef.current, { type });
+        stopMediaStream();
+        audioChunksRef.current = [];
+        if (blob.size === 0) {
+          setJournalPhase("ready");
+          setJournalError("Sanelusta ei saatu ääntä. Yritä uudelleen.");
+          return;
+        }
+        void transcribePendingAudio(blob);
+      };
+      recorder.start();
+      setJournalPhase("recording");
+    } catch (error) {
+      stopMediaStream();
+      setJournalPhase("ready");
+      setJournalError(
+        error instanceof DOMException && error.name === "NotAllowedError"
+          ? "Mikrofonin käyttöoikeus tarvitaan saneluun."
+          : "Mikrofoni ei ole käytettävissä."
+      );
+    }
+  }
+
+  function stopRecording() {
+    if (mediaRecorderRef.current?.state === "recording") mediaRecorderRef.current.stop();
+  }
+
+  async function summarizeJournalText(transcript = journalOriginal) {
+    if (!sessionToken || !transcript.trim()) return;
+    setJournalPhase("processing");
+    setJournalError(null);
+    try {
+      const result = await protectedRequest<{ entryText: string }>(
+        sessionToken,
+        "summarize-day-entry",
+        { originalTranscript: transcript },
+      );
+      setJournalText(result.entryText);
+      setJournalPhase("review");
+    } catch (error) {
+      handleSessionError(error);
+      setJournalPhase("review");
+      setJournalError("Tiivistys epäonnistui. Alkuperäinen teksti on säilytetty; voit muokata tai yrittää uudelleen.");
+    }
+  }
+
+  async function saveJournalEntry() {
+    if (!sessionToken || !journalDate || !journalOriginal.trim() || !journalText.trim()) return;
+    const existing = dayEntries.find((entry) => entry.entry_date === journalDate);
+    if (existing && !journalReplaceConfirm) {
+      setJournalReplaceConfirm(true);
+      return;
+    }
+    setJournalPhase("saving");
+    setJournalError(null);
+    try {
+      const saved = await protectedRequest<ApiDayEntry>(sessionToken, "save-day-entry", {
+        entryDate: journalDate,
+        photoId: journalPhotoId,
+        originalTranscript: journalOriginal,
+        entryText: journalText,
+        replaceExisting: Boolean(existing),
+      });
+      setDayEntries((current) => [
+        saved,
+        ...current.filter((entry) => entry.entry_date !== saved.entry_date),
+      ]);
+      setJournalPhase("saved");
+      setJournalReplaceConfirm(false);
+    } catch (error) {
+      handleSessionError(error);
+      setJournalPhase("review");
+      setJournalError("Päivämerkinnän tallennus epäonnistui. Tekstisi on edelleen näkyvissä.");
+    }
+  }
+
+  async function deleteJournalEntry() {
+    if (!sessionToken) return;
+    const existing = dayEntries.find((entry) => entry.entry_date === journalDate);
+    if (!existing) return;
+    if (!journalDeleteConfirm) {
+      setJournalDeleteConfirm(true);
+      return;
+    }
+    setJournalPhase("saving");
+    setJournalError(null);
+    try {
+      await protectedRequest(sessionToken, "delete-day-entry", { entryId: existing.id });
+      setDayEntries((current) => current.filter((entry) => entry.id !== existing.id));
+      setJournalOpen(false);
+      setJournalDeleteConfirm(false);
+    } catch (error) {
+      handleSessionError(error);
+      setJournalPhase("review");
+      setJournalDeleteConfirm(false);
+      setJournalError("Päivämerkinnän poisto epäonnistui.");
+    }
   }
 
   function openNameDialog() {
@@ -599,8 +814,13 @@ export default function App() {
     if (!authenticated || !sessionToken) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadAllPhotos();
+    void loadDayEntries();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authenticated, sessionToken]);
+
+  useEffect(() => {
+    return () => stopMediaStream();
+  }, []);
 
   useEffect(() => {
     if (!viewerOpen) return;
@@ -928,8 +1148,9 @@ export default function App() {
   }, [memoryTagOptions, photos]);
 
   const groupedPhotos = useMemo(() => {
-    const groups: Array<{ key: string; label: string; photos: PhotoRecord[] }> = [];
+    const groups: Array<{ key: string; label: string; photos: PhotoRecord[]; journalEntries: ApiDayEntry[] }> = [];
     const map = new Map<string, PhotoRecord[]>();
+    const entryMap = new Map<string, ApiDayEntry[]>();
 
     activePhotos.forEach((photo) => {
       const key = photo.photo_date.slice(0, 7);
@@ -938,18 +1159,31 @@ export default function App() {
       map.set(key, arr);
     });
 
-    Array.from(map.entries())
+    if (activeTab === "photos") {
+      dayEntries
+        .filter((entry) => !photos.some((photo) => photo.photo_date === entry.entry_date))
+        .forEach((entry) => {
+          const key = entry.entry_date.slice(0, 7);
+          const entries = entryMap.get(key) ?? [];
+          entries.push(entry);
+          entryMap.set(key, entries);
+        });
+    }
+
+    Array.from(new Set([...map.keys(), ...entryMap.keys()]))
+      .map((key) => [key, map.get(key) ?? []] as const)
       .sort((a, b) => b[0].localeCompare(a[0]))
       .forEach(([key, group]) => {
         groups.push({
           key,
-          label: formatMonthLabel(group[0].photo_date),
+          label: formatMonthLabel(`${key}-01`),
           photos: group.sort((a, b) => b.photo_date.localeCompare(a.photo_date)),
+          journalEntries: (entryMap.get(key) ?? []).sort((a, b) => b.entry_date.localeCompare(a.entry_date)),
         });
       });
 
     return groups;
-  }, [activePhotos]);
+  }, [activePhotos, activeTab, dayEntries, photos]);
 
   function renderGallery() {
     if (photosLoading) return <div className="empty-state">Ladataan kuvia…</div>;
@@ -1037,12 +1271,30 @@ export default function App() {
           <section key={section.key} className="month-section">
             <header className="month-header">
               <h2>{section.label}</h2>
-              <span>{section.photos.length} kuvaa</span>
+              <span>
+                {section.photos.length} kuvaa
+                {section.journalEntries.length > 0 ? `, ${section.journalEntries.length} merkintää` : ""}
+              </span>
             </header>
             <div className="photo-grid">
+              {section.journalEntries.map((entry) => (
+                <button
+                  key={entry.id}
+                  className="photo-card journal-only-card"
+                  onClick={() => openJournal(entry.entry_date, entry.photo_id)}
+                >
+                  <div className="journal-only-icon" aria-hidden="true">✦</div>
+                  <div className="journal-only-text">{entry.entry_text}</div>
+                  <div className="photo-meta">
+                    <span>{formatPhotoDate(entry.entry_date)}</span>
+                    <span className="photo-memory-label">Päivämerkintä</span>
+                  </div>
+                </button>
+              ))}
               {section.photos.map((photo) => {
                 const reactionsForPhoto = allReactions[photo.id] ?? [];
                 const commentCount = allCommentCounts[photo.id] ?? 0;
+                const journalEntry = dayEntries.find((entry) => entry.entry_date === photo.photo_date);
                 const indexInActive = activePhotos.findIndex((p) => p.id === photo.id);
                 const reactionBadges = REACTION_EMOJIS.map((emoji) => {
                   const count = reactionsForPhoto.filter((reaction) => reaction.emoji === emoji).length;
@@ -1089,6 +1341,11 @@ export default function App() {
                         {commentCount > 0 && <span className="badge">💬 {commentCount}</span>}
                       </div>
                     )}
+                    {journalEntry && (
+                      <div className="journal-photo-badge" aria-label="Päivämerkintä tallennettu">
+                        ✦
+                      </div>
+                    )}
                     <div className="photo-meta">
                       <span>{formatPhotoDate(photo.photo_date)}</span>
                       {(photo.memory_caption ?? "").trim() && <span className="photo-memory-label">{photo.memory_caption}</span>}
@@ -1116,7 +1373,7 @@ export default function App() {
             }}
           />
           <h1>iMiisa</h1>
-          <p>Perheen yhteinen kuvapäiväkirja</p>
+          <p>Perheen päiväkirja</p>
 
           <label className="field-label">Valitse vauva</label>
           <select
@@ -1223,6 +1480,16 @@ export default function App() {
               <span>Valitse kuva</span>
             </button>
           </div>
+          <button
+            className="journal-start-btn"
+            onClick={() => {
+              const photo = photos.find((candidate) => candidate.photo_date === uploadDate);
+              openJournal(uploadDate, photo?.id ?? null);
+            }}
+          >
+            <span aria-hidden="true">✦</span>
+            Kerro päivän tapahtumat
+          </button>
           <input ref={fileInputRef} className="hidden-input" type="file" accept="image/*" onChange={onFileSelected} />
           {photoMessage && <div className="success-text">{photoMessage}</div>}
           {photoError && <div className="error-text">{photoError}</div>}
@@ -1346,6 +1613,157 @@ export default function App() {
         </div>
       )}
 
+      {journalOpen && (
+        <div className="dialog-overlay journal-overlay" role="dialog" aria-modal="true" aria-labelledby="journal-title">
+          <div className="journal-dialog">
+            <div className="journal-dialog-header">
+              <div>
+                <div className="journal-eyebrow">{formatPhotoDate(journalDate)}</div>
+                <h2 id="journal-title">Kerro päivän tapahtumat</h2>
+              </div>
+              <button
+                className="ghost-btn journal-close"
+                aria-label="Sulje päivämerkintä"
+                disabled={["recording", "transcribing", "processing", "saving"].includes(journalPhase)}
+                onClick={closeJournal}
+              >
+                ✕
+              </button>
+            </div>
+
+            {journalPhase === "ready" && (
+              <div className="journal-recording">
+                <div className="journal-state">Valmis saneluun</div>
+                <button className="microphone-btn" onClick={() => void startRecording()} aria-label="Aloita sanelu">
+                  <span aria-hidden="true">🎙</span>
+                </button>
+                <p>Paina mikrofonia ja kerro päivän tapahtumista luonnollisesti.</p>
+                {pendingAudioRef.current && (
+                  <button
+                    className="primary-btn"
+                    onClick={() => pendingAudioRef.current && void transcribePendingAudio(pendingAudioRef.current)}
+                  >
+                    Yritä puheentunnistusta uudelleen
+                  </button>
+                )}
+                <div className="journal-divider">tai</div>
+                <textarea
+                  className="journal-textarea"
+                  value={journalOriginal}
+                  onChange={(event) => setJournalOriginal(event.target.value)}
+                  placeholder="Kirjoita päivältä mieleen jääneet asiat…"
+                  rows={5}
+                />
+                <button
+                  className="primary-btn"
+                  disabled={!journalOriginal.trim()}
+                  onClick={() => void summarizeJournalText()}
+                >
+                  Muodosta päivämerkintä
+                </button>
+              </div>
+            )}
+
+            {journalPhase === "recording" && (
+              <div className="journal-recording">
+                <div className="journal-state recording">Tallentaa sanelua…</div>
+                <button className="microphone-btn recording" onClick={stopRecording} aria-label="Lopeta sanelu">
+                  <span className="stop-square" aria-hidden="true" />
+                </button>
+                <p>Paina pysäyttääksesi. Ääntä ei tallenneta pysyvästi.</p>
+              </div>
+            )}
+
+            {(journalPhase === "transcribing" || journalPhase === "processing") && (
+              <div className="journal-processing">
+                <div className="journal-spinner" aria-hidden="true" />
+                <div className="journal-state">
+                  {journalPhase === "transcribing" ? "Muunnetaan puhe tekstiksi…" : "Käsittelee päivämerkintää…"}
+                </div>
+                <p>Alkuperäinen teksti säilyy, jos käsittely keskeytyy.</p>
+              </div>
+            )}
+
+            {(journalPhase === "review" || journalPhase === "saving") && (
+              <div className="journal-review">
+                <div className="journal-state">Tarkista päivämerkintä</div>
+                <label className="journal-field">
+                  <span>Alkuperäinen sanelu</span>
+                  <textarea
+                    className="journal-textarea transcript"
+                    value={journalOriginal}
+                    onChange={(event) => {
+                      setJournalOriginal(event.target.value);
+                      setJournalReplaceConfirm(false);
+                    }}
+                    rows={5}
+                    disabled={journalPhase === "saving"}
+                  />
+                </label>
+                <button
+                  className="ghost-btn"
+                  disabled={journalPhase === "saving" || !journalOriginal.trim()}
+                  onClick={() => void summarizeJournalText()}
+                >
+                  Muodosta teksti uudelleen
+                </button>
+                <label className="journal-field">
+                  <span>Päivämerkintä</span>
+                  <textarea
+                    className="journal-textarea entry"
+                    value={journalText}
+                    onChange={(event) => {
+                      setJournalText(event.target.value);
+                      setJournalReplaceConfirm(false);
+                    }}
+                    rows={5}
+                    disabled={journalPhase === "saving"}
+                  />
+                </label>
+                {journalReplaceConfirm && (
+                  <div className="confirm-box">
+                    <span>Korvataanko tämän päivän aiempi päivämerkintä?</span>
+                    <div className="confirm-actions">
+                      <button className="primary-btn" disabled={journalPhase === "saving"} onClick={() => void saveJournalEntry()}>
+                        Korvaa merkintä
+                      </button>
+                      <button className="chip-btn" onClick={() => setJournalReplaceConfirm(false)}>
+                        Peruuta
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <div className="journal-actions">
+                  {dayEntries.some((entry) => entry.entry_date === journalDate) && (
+                    <button className="text-btn danger" disabled={journalPhase === "saving"} onClick={() => void deleteJournalEntry()}>
+                      {journalDeleteConfirm ? "Vahvista poisto" : "Poista merkintä"}
+                    </button>
+                  )}
+                  <button
+                    className="primary-btn"
+                    disabled={journalPhase === "saving" || !journalOriginal.trim() || !journalText.trim()}
+                    onClick={() => void saveJournalEntry()}
+                  >
+                    {journalPhase === "saving" ? "Tallentaa…" : "Tallenna"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {journalPhase === "saved" && (
+              <div className="journal-saved">
+                <div className="journal-saved-icon" aria-hidden="true">✓</div>
+                <div className="journal-state">Tallennettu</div>
+                <p>{journalText}</p>
+                <button className="primary-btn" onClick={closeJournal}>Valmis</button>
+              </div>
+            )}
+
+            {journalError && <div className="error-text journal-error" role="alert">{journalError}</div>}
+          </div>
+        </div>
+      )}
+
       {viewerOpen && currentPhoto && (
         <div className="viewer-overlay">
           <div className="viewer-panel">
@@ -1374,6 +1792,12 @@ export default function App() {
                 </button>
                 <button className="chip-btn" onClick={() => setMemoryPickerOpen((prev) => !prev)}>
                   {memoryPickerOpen ? "Sulje muistovalikko" : "📝 Muisto"}
+                </button>
+                <button
+                  className="chip-btn"
+                  onClick={() => openJournal(currentPhoto.photo_date, currentPhoto.id)}
+                >
+                  ✦ Kerro päivän tapahtumat
                 </button>
                 <button className="chip-btn danger" onClick={() => setDeleteConfirmOpen(true)}>
                   Poista kuva
@@ -1439,6 +1863,20 @@ export default function App() {
                 })}
               </div>
               {reactionError && <div className="error-text">{reactionError}</div>}
+
+              {(() => {
+                const entry = dayEntries.find((item) => item.entry_date === currentPhoto.photo_date);
+                if (!entry) return null;
+                return (
+                  <section className="journal-preview">
+                    <div className="journal-preview-heading">Päivän tapahtumat</div>
+                    <p>{entry.entry_text}</p>
+                    <button className="text-btn" onClick={() => openJournal(entry.entry_date, currentPhoto.id)}>
+                      Muokkaa
+                    </button>
+                  </section>
+                );
+              })()}
 
               <div className="comments-section">
                 <div className="comments-heading">Kommentit</div>

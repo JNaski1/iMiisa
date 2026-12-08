@@ -7,12 +7,14 @@ const LOGIN_WINDOW_MINUTES = 15;
 const MAX_LOGIN_ATTEMPTS_PER_BABY = 20;
 const MAX_LOGIN_ATTEMPTS_PER_CLIENT = 30;
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL");
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 const sessionSecret = Deno.env.get("IMIISA_SESSION_SECRET");
 const pinRotationSecret = Deno.env.get("IMIISA_PIN_ROTATION_SECRET");
+const openAiApiKey = Deno.env.get("OPENAI_API_KEY");
 const allowedOrigins = (Deno.env.get("IMIISA_ALLOWED_ORIGINS") ?? "")
   .split(",")
   .map((origin) => origin.trim())
@@ -203,6 +205,108 @@ async function assertBabyPhoto(photoId: unknown, babyId: string) {
   return data as { id: string; baby_id: string; photo_path: string; photo_date: string };
 }
 
+function requireOpenAiKey() {
+  if (!openAiApiKey) {
+    throw new ApiError(503, "AI_UNAVAILABLE", "Päivämerkinnän käsittely ei ole juuri nyt käytössä.");
+  }
+  return openAiApiKey;
+}
+
+async function requireOpenAiTranscript(response: Response) {
+  if (!response.ok) {
+    console.error("OpenAI request failed", response.status);
+    throw new ApiError(502, "AI_SERVICE_ERROR", "Päivämerkinnän käsittely epäonnistui. Tekstiä ei poistettu.");
+  }
+  const result = await response.json();
+  const value = typeof result.text === "string" ? result.text.trim() : "";
+  if (!value) throw new ApiError(502, "AI_SERVICE_ERROR", "Palvelu ei tuottanut tekstiä.");
+  return value;
+}
+
+function responseOutputText(result: unknown) {
+  if (typeof result !== "object" || result === null) return "";
+  const direct = "output_text" in result
+    ? result.output_text
+    : undefined;
+  if (typeof direct === "string" && direct.trim()) return direct.trim();
+  const output = "output" in result && Array.isArray(result.output)
+    ? result.output
+    : [];
+  const texts: string[] = [];
+  for (const item of output) {
+    if (typeof item !== "object" || item === null || !("content" in item) || !Array.isArray(item.content)) continue;
+    for (const content of item.content) {
+      if (
+        typeof content === "object" &&
+        content !== null &&
+        "type" in content &&
+        content.type === "output_text" &&
+        "text" in content &&
+        typeof content.text === "string"
+      ) {
+        texts.push(content.text);
+      }
+    }
+  }
+  return texts.join("\n").trim();
+}
+
+async function transcribeAudio(formData: FormData, origin: string | null) {
+  const file = formData.get("file");
+  if (!(file instanceof File) || !file.type.startsWith("audio/")) {
+    throw new ApiError(400, "INVALID_AUDIO", "Valitse äänitallenne.");
+  }
+  if (file.size <= 0 || file.size > MAX_AUDIO_BYTES) {
+    throw new ApiError(400, "AUDIO_TOO_LARGE", "Äänitiedosto on liian suuri. Enimmäiskoko on 25 Mt.");
+  }
+
+  const providerBody = new FormData();
+  providerBody.set("file", file, file.name || "recording.webm");
+  providerBody.set("model", "gpt-transcribe");
+  providerBody.set("languages[]", "fi");
+  providerBody.set("response_format", "json");
+  const response = await fetch("https://api.openai.com/v1/audio/transcriptions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${requireOpenAiKey()}` },
+    body: providerBody,
+  });
+  const transcript = await requireOpenAiTranscript(response);
+  return success({ transcript }, origin);
+}
+
+async function summarizeDiaryTranscript(transcriptInput: unknown, origin: string | null) {
+  const transcript = requireString(transcriptInput, "Sanelu", 12000);
+  const response = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${requireOpenAiKey()}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: "gpt-6.1-terra",
+      reasoning: { effort: "none" },
+      max_output_tokens: 400,
+      instructions: [
+        "Muotoile käyttäjän antamasta suomenkielisestä päiväsanelusta lyhyt lämpimän neutraali päiväkirjamerkintä.",
+        "Käytä 2–3 virkettä. Säilytä nimet, olennaiset tapahtumat ja merkitykselliset yksityiskohdat.",
+        "Poista toistot ja puhekielen täytesanat. Älä keksi tapahtumia, tunteita, syitä tai lääketieteellisiä tulkintoja.",
+        "Palauta vain päiväkirjamerkintä ilman otsikkoa tai muuta johdantoa.",
+      ].join(" "),
+      input: transcript,
+    }),
+  });
+  if (!response.ok) {
+    console.error("OpenAI summary failed", response.status);
+    throw new ApiError(502, "AI_SERVICE_ERROR", "Päivämerkinnän tiivistys epäonnistui. Alkuperäinen teksti säilyy.");
+  }
+  const result = await response.json();
+  const summary = responseOutputText(result);
+  if (!summary) {
+    throw new ApiError(502, "AI_SERVICE_ERROR", "Päivämerkintää ei saatu luotua. Alkuperäinen teksti säilyy.");
+  }
+  return success({ entryText: summary }, origin);
+}
+
 async function ownedPhotoIds(input: unknown, babyId: string) {
   if (!Array.isArray(input) || input.length === 0 || input.length > 500) {
     return [];
@@ -350,6 +454,72 @@ async function handleProtectedOperation(
         .single();
       if (error) throw error;
       return success(data, origin);
+    }
+    case "list-day-entries": {
+      const { data, error } = await admin
+        .from("daily_journal_entries")
+        .select("id, photo_id, entry_date, original_transcript, entry_text")
+        .eq("baby_id", babyId)
+        .order("entry_date", { ascending: false });
+      if (error) throw error;
+      return success(data ?? [], origin);
+    }
+    case "summarize-day-entry": {
+      return await summarizeDiaryTranscript(body.originalTranscript, origin);
+    }
+    case "save-day-entry": {
+      const entryDate = requireDate(body.entryDate);
+      const originalTranscript = requireString(body.originalTranscript, "Alkuperäinen teksti", 12000);
+      const entryText = requireString(body.entryText, "Päivämerkintä", 5000);
+      const photoId = body.photoId === null || body.photoId === undefined || body.photoId === ""
+        ? null
+        : requireUuid(body.photoId, "photoId");
+      if (photoId) {
+        const photo = await assertBabyPhoto(photoId, babyId);
+        if (photo.photo_date !== entryDate) {
+          throw new ApiError(400, "INVALID_PHOTO_DATE", "Kuva ja päivämerkintä kuuluvat eri päiville.");
+        }
+      }
+      const { data: existing, error: findError } = await admin
+        .from("daily_journal_entries")
+        .select("id")
+        .eq("baby_id", babyId)
+        .eq("entry_date", entryDate)
+        .maybeSingle();
+      if (findError) throw findError;
+      if (existing && body.replaceExisting !== true) {
+        throw new ApiError(409, "ENTRY_EXISTS", "Päivälle on jo päivämerkintä. Vahvista korvaaminen.");
+      }
+      const { data, error } = await admin
+        .from("daily_journal_entries")
+        .upsert(
+          {
+            baby_id: babyId,
+            photo_id: photoId,
+            entry_date: entryDate,
+            original_transcript: originalTranscript,
+            entry_text: entryText,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "baby_id,entry_date" },
+        )
+        .select("id, photo_id, entry_date, original_transcript, entry_text")
+        .single();
+      if (error) throw error;
+      return success(data, origin);
+    }
+    case "delete-day-entry": {
+      const entryId = requireUuid(body.entryId, "entryId");
+      const { data, error } = await admin
+        .from("daily_journal_entries")
+        .delete()
+        .eq("id", entryId)
+        .eq("baby_id", babyId)
+        .select("id")
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) throw new ApiError(404, "ENTRY_NOT_FOUND", "Päivämerkintää ei löytynyt.");
+      return success({ id: data.id }, origin);
     }
     case "list-reactions": {
       const photoIds = await ownedPhotoIds(body.photoIds, babyId);
@@ -506,11 +676,7 @@ async function handleProtectedOperation(
   }
 }
 
-async function handleUpload(request: Request, babyId: string, origin: string | null) {
-  const formData = await request.formData();
-  if (formData.get("operation") !== "upload-photo") {
-    throw new ApiError(400, "UNKNOWN_OPERATION", "Tuntematon pyyntö.");
-  }
+async function handleUpload(formData: FormData, babyId: string, origin: string | null) {
   const date = requireDate(formData.get("photoDate"));
   const file = formData.get("file");
   if (!(file instanceof File) || !file.type.startsWith("image/")) {
@@ -583,7 +749,15 @@ Deno.serve(async (request) => {
     const contentType = request.headers.get("content-type") ?? "";
     if (contentType.includes("multipart/form-data")) {
       const session = await verifySession(request.headers.get("x-imiisa-session"));
-      return await handleUpload(request, session.babyId, origin);
+      const formData = await request.formData();
+      const operation = formData.get("operation");
+      if (operation === "transcribe-diary-audio") {
+        return await transcribeAudio(formData, origin);
+      }
+      if (operation === "upload-photo") {
+        return await handleUpload(formData, session.babyId, origin);
+      }
+      throw new ApiError(400, "UNKNOWN_OPERATION", "Tuntematon pyyntö.");
     }
 
     const body = await request.json() as Record<string, unknown>;

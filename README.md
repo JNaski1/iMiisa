@@ -110,6 +110,31 @@ The old frontend loses direct table/Storage access as soon as the migration is
 applied. Plan a short maintenance window and deploy the protected frontend
 immediately after the Edge Function tests pass.
 
+## AI-assisted day entries
+
+The photo viewer can record a short daily narration and create an editable
+Finnish day entry. Audio is held in browser memory only and is sent directly to
+the authenticated Edge Function for transcription. The recording is not stored
+in Supabase Storage.
+
+Deployment requirements:
+
+1. Apply
+   `supabase/migrations/20261208_01_create_daily_journal_entries.sql`.
+2. Set `OPENAI_API_KEY` in Supabase Edge Function Secrets. The key must never be
+   exposed as a `VITE_*` variable.
+3. Redeploy `imiisa-api` after setting the secret.
+
+The Edge Function uses `gpt-transcribe` for Finnish speech transcription and
+`gpt-6.1-terra` for the 2–3 sentence summary. Current API list prices are
+approximately $0.0045 per transcription minute, $1 per million summary input
+tokens and $5 per million summary output tokens. A normal short daily entry is
+therefore expected to cost only fractions of a cent for the summary plus the
+transcription charge. Set an OpenAI project spending limit for the production
+key. Audio and generated drafts are sent to OpenAI only for processing, while
+the confirmed transcript and edited entry are stored in
+`daily_journal_entries`.
+
 Security notes:
 
 - Never commit real keys to Git. Use the hosting provider's secret manager or environment settings.

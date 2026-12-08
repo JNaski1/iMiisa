@@ -1,6 +1,8 @@
 import { supabaseAnonKey, supabaseUrl } from "./supabase";
 
-const FUNCTION_URL = `${supabaseUrl}/functions/v1/imiisa-api`;
+const FUNCTION_URL = import.meta.env.DEV
+  ? "/functions/v1/imiisa-api"
+  : `${supabaseUrl}/functions/v1/imiisa-api`;
 
 export type ApiBaby = {
   id: string;
@@ -28,6 +30,14 @@ export type ApiComment = {
   body: string;
   created_at: string;
   author_name: string | null;
+};
+
+export type ApiDayEntry = {
+  id: string;
+  photo_id: string | null;
+  entry_date: string;
+  original_transcript: string;
+  entry_text: string;
 };
 
 export class ImiisaApiError extends Error {
@@ -105,4 +115,19 @@ export async function uploadPhoto(sessionToken: string, photoDate: string, file:
     body: formData,
   });
   return parseResponse<ApiPhoto>(response);
+}
+
+export async function transcribeDiaryAudio(sessionToken: string, file: Blob) {
+  const formData = new FormData();
+  formData.set("operation", "transcribe-diary-audio");
+  formData.set("file", file, file.type.includes("mp4") ? "recording.mp4" : "recording.webm");
+  const response = await fetch(FUNCTION_URL, {
+    method: "POST",
+    headers: {
+      apikey: supabaseAnonKey,
+      "x-imiisa-session": sessionToken,
+    },
+    body: formData,
+  });
+  return parseResponse<{ transcript: string }>(response);
 }

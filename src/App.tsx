@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ImiisaApiError,
   listBabies,
@@ -305,7 +305,6 @@ export default function App() {
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const pendingAudioRef = useRef<Blob | null>(null);
-  const recordingPressRef = useRef(false);
 
   const signedUrlCache = useRef<Map<string, string>>(new Map());
   const photosLoadToken = useRef(0);
@@ -504,10 +503,6 @@ export default function App() {
     setJournalError(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (!recordingPressRef.current) {
-        stream.getTracks().forEach((track) => track.stop());
-        return;
-      }
       const mimeType = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"]
         .find((candidate) => MediaRecorder.isTypeSupported(candidate));
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
@@ -547,12 +542,11 @@ export default function App() {
     }
   }
 
-  const finishRecordingPress = useCallback(() => {
-    recordingPressRef.current = false;
+  function stopRecording() {
     if (mediaRecorderRef.current?.state === "recording") {
       mediaRecorderRef.current.stop();
     }
-  }, []);
+  }
 
   async function summarizeJournalText(transcript = journalOriginal) {
     if (!sessionToken || !transcript.trim()) return;
@@ -829,17 +823,6 @@ export default function App() {
   useEffect(() => {
     return () => stopMediaStream();
   }, []);
-
-  useEffect(() => {
-    window.addEventListener("pointerup", finishRecordingPress);
-    window.addEventListener("pointercancel", finishRecordingPress);
-    window.addEventListener("blur", finishRecordingPress);
-    return () => {
-      window.removeEventListener("pointerup", finishRecordingPress);
-      window.removeEventListener("pointercancel", finishRecordingPress);
-      window.removeEventListener("blur", finishRecordingPress);
-    };
-  }, [finishRecordingPress]);
 
   useEffect(() => {
     if (!viewerOpen) return;
@@ -1662,29 +1645,15 @@ export default function App() {
                 <div className="journal-state">Valmis saneluun</div>
                 <button
                   className="microphone-btn"
-                  onPointerDown={(event) => {
-                    event.preventDefault();
-                    recordingPressRef.current = true;
-                    void startRecording();
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === " " || event.key === "Enter") {
-                      event.preventDefault();
-                      recordingPressRef.current = true;
-                      void startRecording();
-                    }
-                  }}
-                  onKeyUp={(event) => {
-                    if (event.key === " " || event.key === "Enter") finishRecordingPress();
-                  }}
-                  aria-label="Pidä pohjassa sanelua varten"
+                  onClick={() => void startRecording()}
+                  aria-label="Aloita sanelu"
                 >
                   <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
                     <rect x="9" y="3.5" width="6" height="11" rx="3" />
                     <path d="M6.5 11.5a5.5 5.5 0 0 0 11 0M12 17v3.5M9 20.5h6" />
                   </svg>
                 </button>
-                <p>Pidä mikrofonipainike pohjassa ja kerro päivän tapahtumista.</p>
+                <p>Paina mikrofonia ja kerro päivän tapahtumista luonnollisesti.</p>
                 {pendingAudioRef.current && (
                   <button
                     className="primary-btn"
@@ -1716,12 +1685,12 @@ export default function App() {
                 <div className="journal-state recording">Tallentaa sanelua…</div>
                 <button
                   className="microphone-btn recording"
-                  onPointerUp={finishRecordingPress}
-                  aria-label="Vapauta lopettaaksesi sanelun"
+                  onClick={stopRecording}
+                  aria-label="Lopeta sanelu"
                 >
                   <span className="stop-square" aria-hidden="true" />
                 </button>
-                <p>Vapauta painike pysäyttääksesi. Ääntä ei tallenneta pysyvästi.</p>
+                <p>Paina pysäyttääksesi. Ääntä ei tallenneta pysyvästi.</p>
               </div>
             )}
 

@@ -62,6 +62,54 @@ Supabase migrations:
 - Apply SQL migrations from [supabase/migrations](./supabase/migrations/) to keep database policies in sync with the app.
 - For the photo diary views, ensure migrations adding `photo_comments.author_name`, `daily_photos.is_favorite`, and `daily_photos.memory_caption` are executed.
 
+## Secured PIN session deployment
+
+The browser no longer calls protected tables or Storage directly. It calls the
+`imiisa-api` Edge Function with a short-lived HMAC-signed session issued after the
+Edge Function verifies the baby's PIN.
+
+Before deploying the frontend:
+
+1. Back up the database and Storage.
+2. Apply `supabase/migrations/20261206_01_harden_custom_pin_access.sql`.
+3. Generate independent secrets locally. For example:
+
+   ```bash
+   openssl rand -base64 48
+   openssl rand -base64 48
+   ```
+
+   The first value is `IMIISA_SESSION_SECRET` and the second is
+   `IMIISA_PIN_ROTATION_SECRET`. Keep them in Supabase's secret manager.
+4. Set the Edge Function secrets:
+   - `IMIISA_SESSION_SECRET`: 32 or more random bytes.
+   - `IMIISA_PIN_ROTATION_SECRET`: a different 32-or-more-byte random value.
+   - `IMIISA_ALLOWED_ORIGINS`: the exact production origin.
+5. Deploy `imiisa-api` with Supabase JWT verification disabled because it validates
+   iMiisa's own signed session in the `x-imiisa-session` header:
+
+   ```bash
+   npx supabase functions deploy imiisa-api --no-verify-jwt --use-api
+   ```
+
+6. Confirm that the migration created `pin_hash` values without changing the
+   existing PIN values. Do not run the PIN rotation script when preserving the
+   current PINs.
+7. Confirm that the `daily-photos` Storage bucket is private.
+8. Run `node scripts/test-supabase.mjs` and then deploy the new frontend.
+
+PIN rotation is optional and must be a separate, explicitly approved operation.
+When rotation is intentionally performed, `scripts/rotate-imiisa-pin.mjs` prompts
+without echoing the values, creates one new bcrypt hash, updates all baby
+records, increments each baby's `auth_version`, and invalidates old sessions.
+
+The frontend uses only the public Supabase anon key. `SUPABASE_SERVICE_ROLE_KEY`
+and both iMiisa secrets must exist only in the Edge Function environment.
+
+The old frontend loses direct table/Storage access as soon as the migration is
+applied. Plan a short maintenance window and deploy the protected frontend
+immediately after the Edge Function tests pass.
+
 Security notes:
 
 - Never commit real keys to Git. Use the hosting provider's secret manager or environment settings.

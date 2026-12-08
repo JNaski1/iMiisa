@@ -1,71 +1,103 @@
-import fs from 'fs';
-import path from 'path';
-import { createClient } from '@supabase/supabase-js';
+import { createClient } from "@supabase/supabase-js";
+import fs from "node:fs";
 
-// Load supabase config from src/lib/supabase.ts
-const cfg = fs.readFileSync(path.resolve('src/lib/supabase.ts'), 'utf8');
-const urlMatch = cfg.match(/const supabaseUrl\s*=\s*['\"]([^'\"]+)['\"]/);
-const keyMatch = cfg.match(/const supabaseAnonKey\s*=\s*['\"]([^'\"]+)['\"]/);
-if (!urlMatch || !keyMatch) {
-  console.error('Could not find Supabase URL/key in src/lib/supabase.ts');
-  process.exit(1);
+const configSource = fs.readFileSync(new URL("../src/lib/supabase.ts", import.meta.url), "utf8");
+const supabaseUrl = configSource.match(/supabaseUrl\s*=\s*"([^"]+)"/)?.[1];
+const supabaseAnonKey = configSource.match(/supabaseAnonKey\s*=\s*"([^"]+)"/)?.[1];
+if (!supabaseUrl || !supabaseAnonKey) {
+  throw new Error("Supabase public configuration could not be read.");
 }
-const supabaseUrl = urlMatch[1];
-const supabaseAnonKey = keyMatch[1];
-
-console.log('Using Supabase URL:', supabaseUrl);
 
 const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   auth: { persistSession: false },
 });
+const nonExistentId = "00000000-0000-4000-8000-000000000000";
 
-async function run() {
-  try {
-    // 1) Try uploading a tiny text file to the daily-photos bucket
-    const bucket = 'daily-photos';
-    const testName = `imiisa-test-${Date.now()}.txt`;
-    const filePath = path.resolve('scripts', 'imiisa-test.txt');
-    fs.writeFileSync(filePath, 'imiisa test ' + new Date().toISOString());
-    const file = fs.createReadStream(filePath);
-
-    console.log('[TEST] Uploading test file to storage:', bucket, testName);
-    const up = await supabase.storage.from(bucket).upload(testName, file, { upsert: true });
-    console.log('[TEST] upload response:', up);
-
-    // 2) Try listing objects in bucket
-    console.log('[TEST] Listing objects in bucket...');
-    const list = await supabase.storage.from(bucket).list('', { limit: 20 });
-    console.log('[TEST] list response:', list);
-
-    // 3) Try creating signed URL for uploaded object
-    console.log('[TEST] createSignedUrl...');
-    const signed = await supabase.storage.from(bucket).createSignedUrl(testName, 60);
-    console.log('[TEST] signed url response:', signed);
-
-    // 4) Try inserting/upserting a row in daily_photos
-    const dateKey = new Date().toISOString().slice(0,10);
-    console.log('[TEST] upserting daily_photos row for', dateKey);
-    const now = new Date().toISOString();
-    const { data, error } = await supabase.from('daily_photos').upsert({ photo_date: dateKey, photo_path: testName, photo_url: signed?.data?.signedUrl ?? null, created_at: now }, { onConflict: 'photo_date' }).select().maybeSingle();
-    console.log('[TEST] daily_photos upsert result:', { data, error });
-
-    // 5) Try selecting rows
-    const sel = await supabase.from('daily_photos').select('*').limit(5);
-    console.log('[TEST] select daily_photos result:', sel);
-
-    // 6) Cleanup: delete test file (attempt)
-    try {
-      await supabase.storage.from(bucket).remove([testName]);
-      console.log('[TEST] removed test file');
-    } catch (e) {
-      console.warn('[TEST] cleanup failed', e);
-    }
-
-    process.exit(0);
-  } catch (e) {
-    console.error('[TEST] error', e);
-    process.exit(2);
+async function expectDenied(label, operation) {
+  const { data, error } = await operation();
+  if (!error) {
+    throw new Error(`${label}: anon access unexpectedly succeeded`);
   }
+  console.log(`${label}: denied (${error.code ?? error.message})`, data);
 }
 
-run();
+async function run() {
+  await expectDenied(
+    "daily_photos select",
+    () => supabase.from("daily_photos").select("id").limit(1),
+  );
+  await expectDenied(
+    "photo_reactions select",
+    () => supabase.from("photo_reactions").select("id").limit(1),
+  );
+  await expectDenied(
+    "events select",
+    () => supabase.from("events").select("id").limit(1),
+  );
+  await expectDenied(
+    "babies select",
+    () => supabase.from("babies").select("id").limit(1),
+  );
+  await expectDenied(
+    "daily_photos update",
+    () => supabase.from("daily_photos").update({ is_favorite: true }).eq("id", nonExistentId),
+  );
+  await expectDenied(
+    "daily_photos delete",
+    () => supabase.from("daily_photos").delete().eq("id", nonExistentId),
+  );
+  await expectDenied(
+    "photo_comments update",
+    () => supabase.from("photo_comments").update({ body: "blocked" }).eq("id", nonExistentId),
+  );
+  await expectDenied(
+    "photo_comments delete",
+    () => supabase.from("photo_comments").delete().eq("id", nonExistentId),
+  );
+  await expectDenied(
+    "photo_reactions delete",
+    () => supabase.from("photo_reactions").delete().eq("id", nonExistentId),
+  );
+  await expectDenied(
+    "events delete",
+    () => supabase.from("events").delete().eq("id", nonExistentId),
+  );
+  await expectDenied(
+    "Storage object list",
+    () => supabase.storage.from("daily-photos").list(""),
+  );
+  await expectDenied(
+    "Storage signed URL",
+    () => supabase.storage.from("daily-photos").createSignedUrl("private-test.jpg", 60),
+  );
+  await expectDenied(
+    "Storage upload",
+    () => supabase.storage.from("daily-photos").upload(
+      `security-test-${Date.now()}.txt`,
+      "must-not-upload",
+      { contentType: "text/plain" },
+    ),
+  );
+  await expectDenied(
+    "Storage delete",
+    () => supabase.storage.from("daily-photos").remove(["security-test-does-not-exist.jpg"]),
+  );
+
+  const response = await fetch(`${supabaseUrl}/functions/v1/imiisa-api`, {
+    method: "POST",
+    headers: {
+      apikey: supabaseAnonKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ operation: "list-photos" }),
+  });
+  if (response.status !== 401) {
+    throw new Error(`imiisa-api protected route: expected 401, received ${response.status}`);
+  }
+  console.log("imiisa-api protected route: denied without a verified session");
+}
+
+run().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

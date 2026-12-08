@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { supabase } from "./lib/supabase";
+import {
+  ImiisaApiError,
+  listBabies,
+  loginWithPin,
+  protectedRequest,
+  uploadPhoto,
+  type ApiComment,
+  type ApiPhoto,
+  type ApiReaction,
+} from "./lib/imiisaApi";
 import "./App.css";
 
 type Baby = {
@@ -38,6 +47,14 @@ type SupabaseErrorShape = {
   details?: string | null;
   hint?: string | null;
 };
+
+function toErrorShape(error: unknown): SupabaseErrorShape {
+  if (error instanceof ImiisaApiError) {
+    return { code: error.code, message: error.message };
+  }
+  if (error instanceof Error) return { message: error.message };
+  return { message: "Tuntematon virhe" };
+}
 
 type MainTab = "photos" | "favorites" | "memories";
 
@@ -114,9 +131,7 @@ const MEMORY_TAGS = [
   "Ensimmäinen perhepotretti",
 ] as const;
 const MEMORY_LABEL_SET: Set<string> = new Set(MEMORY_TAGS);
-const SIGNED_URL_TTL_SECONDS = 12 * 60 * 60;
-const SIGNED_URL_REFRESH_GUARD_MS = 10 * 60 * 1000;
-const GALLERY_THUMBNAIL_WIDTH = 560;
+const SIGNED_URL_TTL_SECONDS = 15 * 60;
 const THUMBNAIL_CACHE_VERSION = "thumb-v3";
 type SignedUrlVariant = "thumb" | "full";
 
@@ -126,49 +141,11 @@ function getSignedUrlCacheKey(path: string, variant: SignedUrlVariant) {
 }
 
 function readCachedSignedUrl(
-  cache: Map<string, { url: string; expiry: number }>,
+  cache: Map<string, string>,
   path: string,
   variant: SignedUrlVariant
 ) {
-  const cached = cache.get(getSignedUrlCacheKey(path, variant));
-  if (!cached) return null;
-  if (cached.expiry < Date.now() + SIGNED_URL_REFRESH_GUARD_MS) return null;
-  return cached.url;
-}
-
-async function getSignedUrlForPath(
-  cache: Map<string, { url: string; expiry: number }>,
-  path: string,
-  variant: SignedUrlVariant
-) {
-  const nowMs = Date.now();
-  const key = getSignedUrlCacheKey(path, variant);
-  const cached = cache.get(key);
-  if (cached && cached.expiry > nowMs + SIGNED_URL_REFRESH_GUARD_MS) return cached.url;
-
-  try {
-    const options =
-      variant === "thumb"
-        ? {
-            transform: {
-              width: GALLERY_THUMBNAIL_WIDTH,
-              resize: "contain" as const,
-              quality: 72,
-            },
-          }
-        : undefined;
-    const { data } = await supabase.storage
-      .from("daily-photos")
-      .createSignedUrl(path, SIGNED_URL_TTL_SECONDS, options);
-    const signed = data?.signedUrl ?? null;
-    if (signed) {
-      cache.set(key, { url: signed, expiry: nowMs + SIGNED_URL_TTL_SECONDS * 1000 });
-    }
-    return signed;
-  } catch (error) {
-    console.error("signed url error", error);
-    return cached?.url ?? null;
-  }
+  return cache.get(getSignedUrlCacheKey(path, variant)) ?? null;
 }
 
 function getDateKey(date: Date) {
@@ -228,57 +205,44 @@ function getPhotoFeatureFailureMessage(error: SupabaseErrorShape, action: "favor
 }
 
 export default function App() {
-  const AUTH_KEY = "imiisa_authenticated";
-  const BABY_KEY = "imiisa_current_baby";
-  const BABY_ID_KEY = "imiisa_current_baby_id";
+  const SESSION_KEY = "imiisa_session";
+  const LEGACY_AUTH_KEY = "imiisa_authenticated";
+  const LEGACY_BABY_KEY = "imiisa_current_baby";
+  const LEGACY_BABY_ID_KEY = "imiisa_current_baby_id";
   const COMMENT_AUTHOR_NAME_KEY = "imiisa_comment_author_name";
 
-  const readAuth = () => {
-    try {
-      return sessionStorage.getItem(AUTH_KEY) === "true";
-    } catch {
-      return false;
-    }
+  type StoredSession = {
+    token: string;
+    expiresAt: string;
+    baby: Baby;
   };
 
-  const writeAuth = (v: boolean) => {
+  const readSession = (): StoredSession | null => {
     try {
-      if (v) sessionStorage.setItem(AUTH_KEY, "true");
-      else sessionStorage.removeItem(AUTH_KEY);
-    } catch {
-      // ignore
-    }
-  };
-
-  const readCurrentBaby = (): Baby | null => {
-    try {
-      const raw = sessionStorage.getItem(BABY_KEY);
+      const raw = sessionStorage.getItem(SESSION_KEY);
       if (!raw) return null;
-      const parsed = JSON.parse(raw) as Baby;
-      if (!parsed?.id) return null;
-      return parsed;
-    } catch {
-      return null;
-    }
-  };
-
-  const readCurrentBabyId = (): string | null => {
-    try {
-      return sessionStorage.getItem(BABY_ID_KEY);
-    } catch {
-      return null;
-    }
-  };
-
-  const writeCurrentBaby = (baby: Baby | null) => {
-    try {
-      if (baby) {
-        sessionStorage.setItem(BABY_KEY, JSON.stringify(baby));
-        sessionStorage.setItem(BABY_ID_KEY, baby.id);
-      } else {
-        sessionStorage.removeItem(BABY_KEY);
-        sessionStorage.removeItem(BABY_ID_KEY);
+      const session = JSON.parse(raw) as StoredSession;
+      if (
+        !session.token ||
+        !session.baby?.id ||
+        !session.expiresAt
+      ) {
+        sessionStorage.removeItem(SESSION_KEY);
+        return null;
       }
+      return session;
+    } catch {
+      return null;
+    }
+  };
+
+  const writeSession = (session: StoredSession | null) => {
+    try {
+      if (session) sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      else sessionStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem(LEGACY_AUTH_KEY);
+      sessionStorage.removeItem(LEGACY_BABY_KEY);
+      sessionStorage.removeItem(LEGACY_BABY_ID_KEY);
     } catch {
       // ignore
     }
@@ -303,13 +267,14 @@ export default function App() {
     }
   };
 
-  const initialBaby = readCurrentBaby();
-  const initialBabyId = readCurrentBabyId() ?? initialBaby?.id ?? null;
+  const initialSession = readSession();
+  const initialBaby = initialSession?.baby ?? null;
+  const initialBabyId = initialBaby?.id ?? null;
   const initialCommentAuthorName = readCommentAuthorName();
 
-  const [authenticated, setAuthenticated] = useState<boolean>(() => readAuth() && !!initialBabyId);
+  const [sessionToken, setSessionToken] = useState<string | null>(() => initialSession?.token ?? null);
+  const [authenticated, setAuthenticated] = useState<boolean>(() => !!initialSession);
   const [currentBaby, setCurrentBaby] = useState<Baby | null>(() => initialBaby);
-  const [currentBabyId, setCurrentBabyId] = useState<string | null>(() => initialBabyId);
   const [babies, setBabies] = useState<Baby[]>([]);
   const [selectedBabyId, setSelectedBabyId] = useState<string>(() => initialBabyId ?? "");
   const [babiesLoading, setBabiesLoading] = useState(false);
@@ -325,7 +290,7 @@ export default function App() {
   const [uploadDate, setUploadDate] = useState<string>(() => getDateKey(new Date()));
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const signedUrlCache = useRef<Map<string, { url: string; expiry: number }>>(new Map());
+  const signedUrlCache = useRef<Map<string, string>>(new Map());
   const photosLoadToken = useRef(0);
 
   const [viewerOpen, setViewerOpen] = useState(false);
@@ -363,22 +328,16 @@ export default function App() {
     if (authenticated) return;
     (async () => {
       setBabiesLoading(true);
-      const { data, error } = await supabase
-        .from("babies")
-        .select("id, name, birth_date")
-        .order("created_at", { ascending: true });
-
-      if (error) {
+      try {
+        const rows = await listBabies();
+        setBabies(rows);
+        setSelectedBabyId((prev) => (prev && rows.some((b) => b.id === prev) ? prev : rows[0]?.id ?? ""));
+      } catch (error) {
         console.error("Virhe ladattaessa vauvalistaa:", error);
         setBabies([]);
+      } finally {
         setBabiesLoading(false);
-        return;
       }
-
-      const rows = (data ?? []) as Baby[];
-      setBabies(rows);
-      setSelectedBabyId((prev) => (prev && rows.some((b) => b.id === prev) ? prev : rows[0]?.id ?? ""));
-      setBabiesLoading(false);
     })();
   }, [authenticated]);
 
@@ -403,51 +362,45 @@ export default function App() {
       return;
     }
 
-    const { data, error } = await supabase
-      .from("babies")
-      .select("id, name, birth_date, pin")
-      .eq("id", babyId)
-      .limit(1)
-      .maybeSingle();
-
-    if (error) {
+    try {
+      const session = await loginWithPin(babyId, pin);
+      const baby: Baby = session.baby;
+      writeSession({ token: session.token, expiresAt: session.expiresAt, baby });
+      setSessionToken(session.token);
+      setCurrentBaby(baby);
+      setAuthenticated(true);
+      setPinInput("");
+      setPinError(null);
+    } catch (error) {
       console.error("Virhe kirjautumisessa:", error);
-      setPinError("Kirjautuminen epäonnistui. Tarkista, että babies-taulu ja data on kunnossa.");
-      return;
+      setPinError(error instanceof ImiisaApiError ? error.message : "Kirjautuminen epäonnistui. Yritä uudelleen.");
     }
-
-    if (!data) {
-      setPinError("Vauvaa ei löytynyt");
-      return;
-    }
-
-    if ((data as { pin?: string | null }).pin !== pin) {
-      setPinError("Väärä PIN");
-      return;
-    }
-
-    const baby: Baby = { id: data.id, name: data.name, birth_date: data.birth_date };
-    writeCurrentBaby(baby);
-    writeAuth(true);
-    setCurrentBaby(baby);
-    setCurrentBabyId(baby.id);
-    setAuthenticated(true);
-    setPinInput("");
-    setPinError(null);
   }
 
   function logout() {
-    writeAuth(false);
-    writeCurrentBaby(null);
+    writeSession(null);
+    setSessionToken(null);
     setAuthenticated(false);
     setCurrentBaby(null);
-    setCurrentBabyId(null);
     setPinInput("");
     setPinError(null);
     setPhotos([]);
     setAllReactions({});
     setAllCommentCounts({});
     setViewerOpen(false);
+  }
+
+  function requireSessionToken() {
+    if (sessionToken) return sessionToken;
+    logout();
+    throw new ImiisaApiError(401, "SESSION_REQUIRED", "Kirjaudu uudelleen sisään.");
+  }
+
+  function handleSessionError(error: unknown) {
+    if (error instanceof ImiisaApiError && error.status === 401) {
+      logout();
+    }
+    return error;
   }
 
   function openNameDialog() {
@@ -496,6 +449,28 @@ export default function App() {
     );
   }
 
+  async function getSignedUrlForPhoto(photo: PhotoRecord, variant: SignedUrlVariant) {
+    const key = getSignedUrlCacheKey(photo.photo_path, variant);
+    const cached = signedUrlCache.current.get(key);
+    if (cached) return cached;
+
+    try {
+      const result = await protectedRequest<{ url: string }>(requireSessionToken(), "photo-url", {
+        photoId: photo.id,
+        variant,
+      });
+      signedUrlCache.current.set(key, result.url);
+      window.setTimeout(() => {
+        if (signedUrlCache.current.get(key) === result.url) signedUrlCache.current.delete(key);
+      }, SIGNED_URL_TTL_SECONDS * 1000);
+      return result.url;
+    } catch (error) {
+      handleSessionError(error);
+      console.error("signed url error", error);
+      return cached ?? null;
+    }
+  }
+
   async function hydrateThumbnailUrls(loadToken: number, rows: PhotoRecord[]) {
     const pending = rows.filter((row) => !row.photo_thumb_url);
     const chunkSize = 10;
@@ -506,7 +481,7 @@ export default function App() {
       const signedChunk = await Promise.all(
         chunk.map(async (row) => ({
           id: row.id,
-          url: await getSignedUrlForPath(signedUrlCache.current, row.photo_path, "thumb"),
+          url: await getSignedUrlForPhoto(row, "thumb"),
         }))
       );
       if (photosLoadToken.current !== loadToken) return;
@@ -518,87 +493,55 @@ export default function App() {
 
   async function ensureViewerFullUrl(photo: PhotoRecord) {
     if (photo.photo_full_url) return;
-    const fullUrl = await getSignedUrlForPath(signedUrlCache.current, photo.photo_path, "full");
+    const fullUrl = await getSignedUrlForPhoto(photo, "full");
     if (!fullUrl) return;
     mergePhotoUrls(photo.id, { full: fullUrl });
   }
 
   async function loadAllReactions(photoIds: string[]) {
-    if (!currentBabyId || photoIds.length === 0) {
+    if (!sessionToken || photoIds.length === 0) {
       setAllReactions({});
       return;
     }
-    const { data, error } = await supabase
-      .from("photo_reactions")
-      .select("id, photo_id, emoji")
-      .in("photo_id", photoIds)
-      .eq("baby_id", currentBabyId);
-
-    if (error) {
-      console.error("loadAllReactions error:", error.message, error.code, error.details);
-      return;
+    try {
+      const rows = await protectedRequest<ApiReaction[]>(sessionToken, "list-reactions", { photoIds });
+      const map: Record<string, PhotoReaction[]> = {};
+      photoIds.forEach((id) => {
+        map[id] = [];
+      });
+      rows.forEach((reaction) => {
+        if (!map[reaction.photo_id]) map[reaction.photo_id] = [];
+        map[reaction.photo_id].push(reaction);
+      });
+      setAllReactions(map);
+    } catch (error) {
+      handleSessionError(error);
+      console.error("loadAllReactions error:", error);
     }
-
-    const map: Record<string, PhotoReaction[]> = {};
-    photoIds.forEach((id) => {
-      map[id] = [];
-    });
-
-    (data ?? []).forEach((r) => {
-      if (!map[r.photo_id]) map[r.photo_id] = [];
-      map[r.photo_id].push({ id: r.id, photo_id: r.photo_id, emoji: r.emoji });
-    });
-
-    setAllReactions(map);
   }
 
   async function loadAllCommentCounts(photoIds: string[]) {
-    if (!currentBabyId || photoIds.length === 0) {
+    if (!sessionToken || photoIds.length === 0) {
       setAllCommentCounts({});
       return;
     }
 
-    const { data, error } = await supabase
-      .from("photo_comments")
-      .select("photo_id")
-      .in("photo_id", photoIds)
-      .eq("baby_id", currentBabyId);
-
-    if (error) {
-      console.error("loadAllCommentCounts error:", error.message, error.code, error.details);
-      return;
+    try {
+      const counts = await protectedRequest<Record<string, number>>(sessionToken, "comment-counts", { photoIds });
+      setAllCommentCounts(counts);
+    } catch (error) {
+      handleSessionError(error);
+      console.error("loadAllCommentCounts error:", error);
     }
-
-    const counts: Record<string, number> = {};
-    photoIds.forEach((id) => {
-      counts[id] = 0;
-    });
-    (data ?? []).forEach((row) => {
-      counts[row.photo_id] = (counts[row.photo_id] ?? 0) + 1;
-    });
-    setAllCommentCounts(counts);
   }
 
   async function loadAllPhotos() {
-    if (!currentBabyId) return;
+    if (!sessionToken) return;
     const loadToken = ++photosLoadToken.current;
     setPhotosLoading(true);
     setPhotoError(null);
     try {
-      const { data, error } = await supabase
-        .from("daily_photos")
-        .select("*")
-        .eq("baby_id", currentBabyId)
-        .order("photo_date", { ascending: false });
-
-      if (error) {
-        console.error("loadAllPhotos error", error);
-        setPhotos([]);
-        setPhotoError("Kuvien lataus epäonnistui.");
-        return;
-      }
-
-      const rows = (data ?? []) as Array<Record<string, unknown>>;
+      const rows = await protectedRequest<ApiPhoto[]>(sessionToken, "list-photos");
       if (rows.length === 0) {
         setPhotos([]);
         setAllReactions({});
@@ -624,7 +567,7 @@ export default function App() {
         const signedFirstBatch = await Promise.all(
           firstBatch.map(async (row) => ({
             id: row.id,
-            url: await getSignedUrlForPath(signedUrlCache.current, row.photo_path, "thumb"),
+            url: await getSignedUrlForPhoto(row, "thumb"),
           }))
         );
         signedFirstBatch.forEach((entry) => {
@@ -641,6 +584,7 @@ export default function App() {
       void loadAllReactions(photoIds);
       void loadAllCommentCounts(photoIds);
     } catch (error) {
+      handleSessionError(error);
       console.error("loadAllPhotos failed", error);
       setPhotos([]);
       setPhotoError("Kuvien lataus epäonnistui.");
@@ -652,11 +596,11 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (!authenticated || !currentBabyId) return;
+    if (!authenticated || !sessionToken) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadAllPhotos();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authenticated, currentBabyId]);
+  }, [authenticated, sessionToken]);
 
   useEffect(() => {
     if (!viewerOpen) return;
@@ -701,89 +645,48 @@ export default function App() {
   }, [viewerOpen]);
 
   async function loadReactions(photoId: string): Promise<PhotoReaction[]> {
-    if (!currentBabyId) return [];
-    const { data, error } = await supabase
-      .from("photo_reactions")
-      .select("id, photo_id, emoji")
-      .eq("photo_id", photoId)
-      .eq("baby_id", currentBabyId);
-
-    if (error) {
-      console.error("loadReactions error:", error.message, error.code, error.details);
+    if (!sessionToken) return [];
+    try {
+      const fresh = await protectedRequest<ApiReaction[]>(sessionToken, "list-reactions", { photoIds: [photoId] });
+      setReactions(fresh);
+      return fresh;
+    } catch (error) {
+      handleSessionError(error);
+      console.error("loadReactions error:", error);
       return [];
     }
-
-    const fresh = (data ?? []) as PhotoReaction[];
-    setReactions(fresh);
-    return fresh;
   }
 
   async function toggleReaction(photoId: string, emoji: string) {
-    if (!currentBabyId) return;
+    if (!sessionToken) return;
     setReactionError(null);
-
-    const { data: existing, error: findErr } = await supabase
-      .from("photo_reactions")
-      .select("id")
-      .eq("photo_id", photoId)
-      .eq("baby_id", currentBabyId)
-      .eq("emoji", emoji)
-      .maybeSingle();
-
-    if (findErr) {
-      console.error("toggleReaction find error:", findErr.message, findErr.code, findErr.details);
+    try {
+      const fresh = await protectedRequest<ApiReaction[]>(sessionToken, "toggle-reaction", { photoId, emoji });
+      setReactions(fresh);
+      setAllReactions((prev) => ({ ...prev, [photoId]: fresh }));
+    } catch (error) {
+      handleSessionError(error);
+      console.error("toggleReaction error:", error);
       setReactionError("Reaktiota ei voitu käsitellä.");
-      return;
     }
-
-    if (existing) {
-      const { error: delErr } = await supabase.from("photo_reactions").delete().eq("id", existing.id);
-      if (delErr) {
-        console.error("toggleReaction delete error:", delErr.message, delErr.code, delErr.details);
-        setReactionError("Reaktion poisto epäonnistui.");
-        return;
-      }
-    } else {
-      const { error: insErr } = await supabase
-        .from("photo_reactions")
-        .insert({ photo_id: photoId, baby_id: currentBabyId, emoji });
-      if (insErr) {
-        console.error("toggleReaction insert error:", insErr.message, insErr.code, insErr.details);
-        setReactionError("Reaktion tallennus epäonnistui.");
-        return;
-      }
-    }
-
-    const fresh = await loadReactions(photoId);
-    setAllReactions((prev) => ({ ...prev, [photoId]: fresh }));
   }
 
   async function loadComments(photoId: string) {
-    if (!currentBabyId) return;
+    if (!sessionToken) return;
     setCommentsLoading(true);
     setCommentError(null);
-    const { data, error } = await supabase
-      .from("photo_comments")
-      .select("id, photo_id, body, created_at, author_name")
-      .eq("photo_id", photoId)
-      .eq("baby_id", currentBabyId)
-      .order("created_at", { ascending: true });
-    if (error) {
-      console.error("loadComments error:", {
-        code: error.code,
-        message: error.message,
-        details: error.details,
-        hint: error.hint,
-      });
+    try {
+      const loaded = await protectedRequest<ApiComment[]>(sessionToken, "list-comments", { photoId });
+      setComments(loaded);
+      setAllCommentCounts((prev) => ({ ...prev, [photoId]: loaded.length }));
+    } catch (error) {
+      handleSessionError(error);
+      console.error("loadComments error:", error);
       setCommentError("Kommentteja ei voitu ladata.");
       setComments([]);
+    } finally {
       setCommentsLoading(false);
-      return;
     }
-    const loaded = (data ?? []) as PhotoComment[];
-    setComments(loaded);
-    setAllCommentCounts((prev) => ({ ...prev, [photoId]: loaded.length }));
-    setCommentsLoading(false);
   }
 
   function submitCommentAuthorName() {
@@ -801,7 +704,7 @@ export default function App() {
 
   async function submitComment(photoId: string) {
     const body = commentInput.trim();
-    if (!currentBabyId || !body) return;
+    if (!sessionToken || !body) return;
     if (!commentAuthorName) {
       setCommentAuthorError("Anna nimi ennen kommentointia.");
       return;
@@ -809,79 +712,53 @@ export default function App() {
     setCommentError(null);
     setCommentAuthorError(null);
 
-    const { error } = await supabase
-      .from("photo_comments")
-      .insert({ photo_id: photoId, baby_id: currentBabyId, body, author_name: commentAuthorName });
-
-    if (error) {
-      console.error("submitComment error:", {
-        code: error.code,
-        message: error.message,
-        details: error.details,
-        hint: error.hint,
+    try {
+      await protectedRequest<ApiComment>(sessionToken, "add-comment", {
+        photoId,
+        body,
+        authorName: commentAuthorName,
       });
-      setCommentError(getCommentFailureMessage(error, "insert"));
-      return;
+      setCommentInput("");
+      await loadComments(photoId);
+    } catch (error) {
+      handleSessionError(error);
+      console.error("submitComment error:", error);
+      setCommentError(getCommentFailureMessage(toErrorShape(error), "insert"));
     }
-
-    setCommentInput("");
-    await loadComments(photoId);
   }
 
   async function updateComment(commentId: string, photoId: string, newBody: string) {
     const body = newBody.trim();
-    if (!currentBabyId || !body) return;
+    if (!sessionToken || !body) return;
     setCommentError(null);
-
-    const { error } = await supabase
-      .from("photo_comments")
-      .update({ body })
-      .eq("id", commentId)
-      .eq("baby_id", currentBabyId);
-
-    if (error) {
-      console.error("updateComment error:", {
-        code: error.code,
-        message: error.message,
-        details: error.details,
-        hint: error.hint,
-      });
-      setCommentError(getCommentFailureMessage(error, "update"));
-      return;
+    try {
+      await protectedRequest<ApiComment>(sessionToken, "update-comment", { commentId, photoId, body });
+      setEditingCommentId(null);
+      setEditingBody("");
+      await loadComments(photoId);
+    } catch (error) {
+      handleSessionError(error);
+      console.error("updateComment error:", error);
+      setCommentError(getCommentFailureMessage(toErrorShape(error), "update"));
     }
-
-    setEditingCommentId(null);
-    setEditingBody("");
-    await loadComments(photoId);
   }
 
   async function deleteComment(commentId: string, photoId: string) {
-    if (!currentBabyId) return;
+    if (!sessionToken) return;
     setCommentError(null);
-
-    const { error } = await supabase
-      .from("photo_comments")
-      .delete()
-      .eq("id", commentId)
-      .eq("baby_id", currentBabyId);
-
-    if (error) {
-      console.error("deleteComment error:", {
-        code: error.code,
-        message: error.message,
-        details: error.details,
-        hint: error.hint,
-      });
-      setCommentError(getCommentFailureMessage(error, "delete"));
-      return;
+    try {
+      await protectedRequest(sessionToken, "delete-comment", { commentId, photoId });
+      setDeleteCommentId(null);
+      await loadComments(photoId);
+    } catch (error) {
+      handleSessionError(error);
+      console.error("deleteComment error:", error);
+      setCommentError(getCommentFailureMessage(toErrorShape(error), "delete"));
     }
-
-    setDeleteCommentId(null);
-    await loadComments(photoId);
   }
 
   async function uploadPhotoForDate(file: File, dateKey: string) {
-    if (!currentBabyId) {
+    if (!sessionToken) {
       setPhotoError("Vauvan tunniste puuttuu. Kirjaudu uudelleen.");
       return;
     }
@@ -893,40 +770,17 @@ export default function App() {
     setPhotoError(null);
     setPhotoMessage("Ladataan...");
     try {
-      const ext = file.name.includes(".") ? file.name.slice(file.name.lastIndexOf(".")) : ".jpg";
-      const path = `${currentBabyId}/${dateKey}${ext}`;
-
-      const uploadResult = await supabase.storage.from("daily-photos").upload(path, file, { upsert: true });
-      if (uploadResult.error) throw uploadResult.error;
-
-      const nowIso = new Date().toISOString();
-      const { data, error } = await supabase
-        .from("daily_photos")
-        .upsert(
-          {
-            baby_id: currentBabyId,
-            photo_date: dateKey,
-            photo_path: path,
-            photo_url: path,
-            created_at: nowIso,
-          },
-          { onConflict: "baby_id,photo_date" }
-        )
-        .select("*")
-        .maybeSingle();
-
-      if (error) throw error;
-
-      const signedThumb = await getSignedUrlForPath(signedUrlCache.current, path, "thumb");
+      const data = await uploadPhoto(sessionToken, dateKey, file);
       const fresh: PhotoRecord = {
-        id: data?.id ?? "",
+        id: data.id,
         photo_date: dateKey,
-        photo_path: path,
-        photo_thumb_url: signedThumb ?? undefined,
+        photo_path: data.photo_path,
+        photo_thumb_url: undefined,
         photo_full_url: undefined,
-        is_favorite: Boolean(data?.is_favorite),
-        memory_caption: typeof data?.memory_caption === "string" ? data.memory_caption : null,
+        is_favorite: data.is_favorite,
+        memory_caption: data.memory_caption,
       };
+      fresh.photo_thumb_url = await getSignedUrlForPhoto(fresh, "thumb") ?? undefined;
 
       setPhotos((prev) => {
         const withoutSameDate = prev.filter((p) => p.photo_date !== dateKey);
@@ -935,6 +789,7 @@ export default function App() {
       setPhotoMessage("Kuva tallennettu");
       await loadAllPhotos();
     } catch (error) {
+      handleSessionError(error);
       console.error("upload photo failed", error);
       setPhotoError("Kuvan tallennus epäonnistui. Yritä uudelleen.");
       setPhotoMessage(null);
@@ -942,20 +797,11 @@ export default function App() {
   }
 
   async function deletePhoto(photo: PhotoRecord) {
-    if (!currentBabyId) return;
+    if (!sessionToken) return;
     setPhotoError(null);
 
     try {
-      const { error: removeError } = await supabase.storage.from("daily-photos").remove([photo.photo_path]);
-      if (removeError) throw removeError;
-
-      const { error: dbError } = await supabase
-        .from("daily_photos")
-        .delete()
-        .eq("id", photo.id)
-        .eq("baby_id", currentBabyId);
-      if (dbError) throw dbError;
-
+      await protectedRequest(sessionToken, "delete-photo", { photoId: photo.id });
       setPhotos((prev) => prev.filter((p) => p.id !== photo.id));
       setAllReactions((prev) => {
         const next = { ...prev };
@@ -971,63 +817,46 @@ export default function App() {
       setDeleteConfirmOpen(false);
       setPhotoMessage("Kuva poistettu");
     } catch (error) {
+      handleSessionError(error);
       console.error("delete photo failed", error);
       setPhotoError("Kuvan poisto epäonnistui.");
     }
   }
 
   async function toggleFavorite(photo: PhotoRecord) {
-    if (!currentBabyId) return;
+    if (!sessionToken) return;
     setPhotoError(null);
     const nextValue = !photo.is_favorite;
-    const { error } = await supabase
-      .from("daily_photos")
-      .update({ is_favorite: nextValue })
-      .eq("id", photo.id)
-      .eq("baby_id", currentBabyId);
-
-    if (error) {
-      console.error("toggleFavorite error", {
-        code: error.code,
-        message: error.message,
-        details: error.details,
-        hint: error.hint,
-      });
-      setPhotoError(getPhotoFeatureFailureMessage(error, "favorite"));
-      return;
+    try {
+      await protectedRequest(sessionToken, "set-favorite", { photoId: photo.id, value: nextValue });
+      setPhotos((prev) => prev.map((p) => (p.id === photo.id ? { ...p, is_favorite: nextValue } : p)));
+      setViewerList((prev) => prev.map((p) => (p.id === photo.id ? { ...p, is_favorite: nextValue } : p)));
+    } catch (error) {
+      handleSessionError(error);
+      console.error("toggleFavorite error", error);
+      setPhotoError(getPhotoFeatureFailureMessage(toErrorShape(error), "favorite"));
     }
-
-    setPhotos((prev) => prev.map((p) => (p.id === photo.id ? { ...p, is_favorite: nextValue } : p)));
-    setViewerList((prev) => prev.map((p) => (p.id === photo.id ? { ...p, is_favorite: nextValue } : p)));
   }
 
   async function selectMemory(photo: PhotoRecord, memoryLabel: string | null): Promise<boolean> {
-    if (!currentBabyId) return false;
+    if (!sessionToken) return false;
     setPhotoError(null);
     setMemorySaving(true);
 
-    const { error } = await supabase
-      .from("daily_photos")
-      .update({ memory_caption: memoryLabel })
-      .eq("id", photo.id)
-      .eq("baby_id", currentBabyId);
-
-    setMemorySaving(false);
-    if (error) {
-      console.error("saveMemory error", {
-        code: error.code,
-        message: error.message,
-        details: error.details,
-        hint: error.hint,
-      });
-      setPhotoError(getPhotoFeatureFailureMessage(error, "memory"));
+    try {
+      await protectedRequest(sessionToken, "set-memory", { photoId: photo.id, memoryLabel });
+      setPhotos((prev) => prev.map((p) => (p.id === photo.id ? { ...p, memory_caption: memoryLabel } : p)));
+      setViewerList((prev) => prev.map((p) => (p.id === photo.id ? { ...p, memory_caption: memoryLabel } : p)));
+      setMemoryPickerOpen(false);
+      return true;
+    } catch (error) {
+      handleSessionError(error);
+      console.error("saveMemory error", error);
+      setPhotoError(getPhotoFeatureFailureMessage(toErrorShape(error), "memory"));
       return false;
+    } finally {
+      setMemorySaving(false);
     }
-
-    setPhotos((prev) => prev.map((p) => (p.id === photo.id ? { ...p, memory_caption: memoryLabel } : p)));
-    setViewerList((prev) => prev.map((p) => (p.id === photo.id ? { ...p, memory_caption: memoryLabel } : p)));
-    setMemoryPickerOpen(false);
-    return true;
   }
 
   function prepareViewerForPhoto(photo: PhotoRecord) {

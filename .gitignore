@@ -11,6 +11,8 @@ node_modules
 dist
 dist-ssr
 *.local
+imiisa-backup.sql
+supabase/.temp/
 
 # Editor directories and files
 .vscode/*

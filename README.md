@@ -56,8 +56,9 @@ Do not deploy the KVH changes without a separate production approval.
    - `IMIISA_ALLOWED_ORIGINS`: `https://i-miisa.vercel.app`.
    - `RESEND_API_KEY`: Supabase Secret Manager secret used by the Auth email
      hook.
-   - `AUTH_EMAIL_HOOK_SECRET`: a separate secret used only to authenticate
-     Supabase Auth's email hook.
+   - `AUTH_EMAIL_HOOK_SECRET`: Standard Webhooks secret in
+     `v1,whsec_<base64_encoded_secret>` format, used only for Supabase Auth's
+     email hook.
    - `AUTH_EMAIL_FROM`: verified Resend sender, for example
      `iMiisa <noreply@example.fi>`.
    - `IMIISA_SITE_URL`: `https://i-miisa.vercel.app`.
@@ -71,9 +72,11 @@ Do not deploy the KVH changes without a separate production approval.
    ```
 
 6. Configure the Supabase Auth Send Email Hook endpoint to
-   `https://<project-ref>.supabase.co/functions/v1/send-auth-email` with the
-   `Authorization: Bearer <AUTH_EMAIL_HOOK_SECRET>` header. Configure the hook
-   once for signup, invitation and password recovery emails.
+   `https://<project-ref>.supabase.co/functions/v1/send-auth-email` using the
+   Standard Webhooks secret `AUTH_EMAIL_HOOK_SECRET`. The versioned
+   `supabase/config.jsonc` declares the production hook and function JWT
+   settings. Configure the hook once for signup, invitation and password
+   recovery emails.
 7. Set Supabase Auth Site URL to `https://i-miisa.vercel.app` and add
    `https://i-miisa.vercel.app/` to Redirect URLs. Do not use `localhost` in
    production.

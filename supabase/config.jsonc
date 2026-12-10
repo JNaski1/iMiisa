@@ -1,0 +1,23 @@
+{
+  "$schema": "https://supabase.com/schemas/config/v1.json",
+  "project_id": "imiisa",
+
+  "auth": {
+    "hook": {
+      "send_email": {
+        "enabled": true,
+        "uri": "https://oygrthqnxgfjcennlrgl.supabase.co/functions/v1/send-auth-email",
+        "secrets": "env(AUTH_EMAIL_HOOK_SECRET)"
+      }
+    }
+  },
+
+  "functions": {
+    "imiisa-api": {
+      "verify_jwt": true
+    },
+    "send-auth-email": {
+      "verify_jwt": false
+    }
+  }
+}

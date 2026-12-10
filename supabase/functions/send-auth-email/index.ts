@@ -1,3 +1,5 @@
+import { Webhook } from "npm:standardwebhooks@1.0.0";
+
 const supabaseUrl = Deno.env.get("SUPABASE_URL");
 const resendApiKey = Deno.env.get("RESEND_API_KEY");
 const hookSecret = Deno.env.get("AUTH_EMAIL_HOOK_SECRET");
@@ -5,8 +7,9 @@ const sender = Deno.env.get("AUTH_EMAIL_FROM");
 const siteUrl = Deno.env.get("IMIISA_SITE_URL");
 const resendApiUrl =
   Deno.env.get("RESEND_API_URL") ?? "https://api.resend.com/emails";
+const webhookSecret = hookSecret?.replace(/^v1,/, "") ?? "";
 
-if (!supabaseUrl || !resendApiKey || !hookSecret || !sender || !siteUrl) {
+if (!supabaseUrl || !resendApiKey || !webhookSecret || !sender || !siteUrl) {
   throw new Error("Missing required auth email environment variables.");
 }
 
@@ -28,18 +31,6 @@ function json(body: unknown, status = 200) {
     status,
     headers: { "Content-Type": "application/json" },
   });
-}
-
-function secretMatches(candidate: string | null) {
-  if (!candidate?.startsWith("Bearer ")) return false;
-  const expected = new TextEncoder().encode(hookSecret);
-  const actual = new TextEncoder().encode(candidate.slice("Bearer ".length));
-  if (expected.length !== actual.length) return false;
-  let difference = 0;
-  for (let index = 0; index < expected.length; index++) {
-    difference |= expected[index] ^ actual[index];
-  }
-  return difference === 0;
 }
 
 function escapeHtml(value: string) {
@@ -90,15 +81,15 @@ Deno.serve(async (request) => {
   if (request.method !== "POST") {
     return json({ error: "Method not allowed" }, 405);
   }
-  if (!secretMatches(request.headers.get("authorization"))) {
-    return json({ error: "Unauthorized" }, 401);
-  }
-
+  const rawBody = await request.text();
   let payload: HookPayload;
   try {
-    payload = await request.json() as HookPayload;
+    payload = new Webhook(webhookSecret).verify(
+      rawBody,
+      Object.fromEntries(request.headers.entries()),
+    ) as HookPayload;
   } catch {
-    return json({ error: "Invalid payload" }, 400);
+    return json({ error: "Unauthorized" }, 401);
   }
 
   const email = payload.user?.email?.trim();

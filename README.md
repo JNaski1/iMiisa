@@ -1,175 +1,113 @@
-# React + TypeScript + Vite
+# iMiisa
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+iMiisa is a React + TypeScript family diary backed by Supabase and suitable for a
+Vercel static deployment.
 
-Currently, two official plugins are available:
+## Local development
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+npm install
+npm run dev
 ```
 
-## Production deployment
+Create a `.env.local` file using `.env.example`. The browser only needs
+`VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
 
-Quick checklist to deploy this app to production:
+## KVH 1.0 authorization
 
-- Provide Supabase environment variables to the hosting platform (see `.env.example`).
-- Run a production build locally to verify: `npm run build`.
-- Serve the `dist/` folder on any static host (Vercel, Netlify, Cloudflare Pages, S3+CloudFront).
-- Optionally run `npm run preview` to locally preview the production build.
+KVH 1.0 uses Supabase email/password Auth, families, family members and
+baby-scoped data. Roles are:
 
-Environment variables required:
+- `owner`: manages the family, members, invitations and babies.
+- `parent`: reads and edits baby diary data.
+- `viewer`: read-only access to the family's baby diary.
 
-- `VITE_SUPABASE_URL` — your Supabase project URL
-- `VITE_SUPABASE_ANON_KEY` — your Supabase anon/public key
+Authorization is enforced in both Supabase RLS policies and `imiisa-api`.
+Family ownership is checked before data is read or changed, and Storage access
+is limited by the `daily_photos` row and the owning baby's family.
 
-Supabase migrations:
+Users enter the app after sign-in and select a family or baby inside the app.
+There is no public baby list and no PIN-based session.
 
-- Apply SQL migrations from [supabase/migrations](./supabase/migrations/) to keep database policies in sync with the app.
-- For the photo diary views, ensure migrations adding `photo_comments.author_name`, `daily_photos.is_favorite`, and `daily_photos.memory_caption` are executed.
+## Database migrations
 
-## Secured PIN session deployment
+Apply migrations in filename order:
 
-The browser no longer calls protected tables or Storage directly. It calls the
-`imiisa-api` Edge Function with a short-lived HMAC-signed session issued after the
-Edge Function verifies the baby's PIN.
+1. `supabase/migrations/20261209_01_create_family_authorization.sql`
+2. `supabase/migrations/20261209_02_seed_naski_laitinen_family.sql`
 
-Before deploying the frontend:
+The second migration creates `Naski-Laitinen`, adds the four requested pending
+members, attaches Miisa, and moves `Lähderinne` and `Baby Burrito` into an
+unshared development family. It does not update existing events, photos,
+comments, reactions, journal entries or Storage object paths.
 
-1. Back up the database and Storage.
-2. Apply `supabase/migrations/20261206_01_harden_custom_pin_access.sql`.
-3. Generate independent secrets locally. For example:
+The additive KVH migrations intentionally retain the old PIN columns during the
+cutover. Remove them only in a later, separately approved migration after the
+new frontend and Edge Function are verified.
+
+## Production cutover
+
+Do not deploy the KVH changes without a separate production approval.
+
+1. Back up the Supabase database and `daily-photos` bucket.
+2. Apply and verify the two KVH migrations.
+3. Configure Supabase Auth email/password and the production Site URL.
+4. Set Edge Function secrets:
+   - `IMIISA_ALLOWED_ORIGINS`: `https://i-miisa.vercel.app`.
+   - `RESEND_API_KEY`: Supabase Secret Manager secret used by the Auth email
+     hook.
+   - `AUTH_EMAIL_HOOK_SECRET`: a separate secret used only to authenticate
+     Supabase Auth's email hook.
+   - `AUTH_EMAIL_FROM`: verified Resend sender, for example
+     `iMiisa <noreply@example.fi>`.
+   - `IMIISA_SITE_URL`: `https://i-miisa.vercel.app`.
+   - `OPENAI_API_KEY`: only if diary transcription is enabled.
+5. Deploy both functions with JWT verification enabled for `imiisa-api` and
+   disabled only for the authenticated `send-auth-email` hook:
 
    ```bash
-   openssl rand -base64 48
-   openssl rand -base64 48
+   npx supabase functions deploy imiisa-api --use-api
+   npx supabase functions deploy send-auth-email --no-verify-jwt --use-api
    ```
 
-   The first value is `IMIISA_SESSION_SECRET` and the second is
-   `IMIISA_PIN_ROTATION_SECRET`. Keep them in Supabase's secret manager.
-4. Set the Edge Function secrets:
-   - `IMIISA_SESSION_SECRET`: 32 or more random bytes.
-   - `IMIISA_PIN_ROTATION_SECRET`: a different 32-or-more-byte random value.
-   - `IMIISA_ALLOWED_ORIGINS`: the exact production origin.
-5. Deploy `imiisa-api` with Supabase JWT verification disabled because it validates
-   iMiisa's own signed session in the `x-imiisa-session` header:
+6. Configure the Supabase Auth Send Email Hook endpoint to
+   `https://<project-ref>.supabase.co/functions/v1/send-auth-email` with the
+   `Authorization: Bearer <AUTH_EMAIL_HOOK_SECRET>` header. Configure the hook
+   once for signup, invitation and password recovery emails.
+7. Set Supabase Auth Site URL to `https://i-miisa.vercel.app` and add
+   `https://i-miisa.vercel.app/` to Redirect URLs. Do not use `localhost` in
+   production.
+8. Build and deploy the frontend after the functions and Auth configuration
+   are active:
 
    ```bash
-   npx supabase functions deploy imiisa-api --no-verify-jwt --use-api
+   npm run build
    ```
 
-6. Confirm that the migration created `pin_hash` values without changing the
-   existing PIN values. Do not run the PIN rotation script when preserving the
-   current PINs.
-7. Confirm that the `daily-photos` Storage bucket is private.
-8. Run `node scripts/test-supabase.mjs` and then deploy the new frontend.
+9. Send the initial invites from a secure local environment:
 
-PIN rotation is optional and must be a separate, explicitly approved operation.
-When rotation is intentionally performed, `scripts/rotate-imiisa-pin.mjs` prompts
-without echoing the values, creates one new bcrypt hash, updates all baby
-records, increments each baby's `auth_version`, and invalidates old sessions.
+   ```bash
+   npm run kvh:invite
+   ```
 
-The frontend uses only the public Supabase anon key. `SUPABASE_SERVICE_ROLE_KEY`
-and both iMiisa secrets must exist only in the Edge Function environment.
+   `SUPABASE_SERVICE_ROLE_KEY` is accepted only by this maintainer script and must
+   never be placed in a `VITE_*` variable or committed.
 
-The old frontend loses direct table/Storage access as soon as the migration is
-applied. Plan a short maintenance window and deploy the protected frontend
-immediately after the Edge Function tests pass.
+10. Verify one owner, parent and viewer account, cross-family denial, Storage
+   denial, read-only Viewer controls, and all existing Miisa data.
 
-## AI-assisted day entries
+If the frontend/function cutover fails, rollback the frontend and function
+deployments first. The additive migrations are safe for the old service-role
+backend and do not modify existing diary rows or Storage paths.
 
-The photo viewer can record a short daily narration and create an editable
-Finnish day entry. Audio is held in browser memory only and is sent directly to
-the authenticated Edge Function for transcription. The recording is not stored
-in Supabase Storage.
+## Validation
 
-Deployment requirements:
-
-1. Apply
-   `supabase/migrations/20261208_01_create_daily_journal_entries.sql`.
-2. Set `OPENAI_API_KEY` in Supabase Edge Function Secrets. The key must never be
-   exposed as a `VITE_*` variable.
-3. Redeploy `imiisa-api` after setting the secret.
-
-The Edge Function uses `gpt-transcribe` for Finnish speech transcription and
-`gpt-6.1-terra` for the 2–3 sentence summary. Current API list prices are
-approximately $0.0045 per transcription minute, $1 per million summary input
-tokens and $5 per million summary output tokens. A normal short daily entry is
-therefore expected to cost only fractions of a cent for the summary plus the
-transcription charge. Set an OpenAI project spending limit for the production
-key. Audio and generated drafts are sent to OpenAI only for processing, while
-the confirmed transcript and edited entry are stored in
-`daily_journal_entries`.
-
-Security notes:
-
-- Never commit real keys to Git. Use the hosting provider's secret manager or environment settings.
-- Consider using Supabase Row Level Security (RLS) and appropriate policies for production.
-
-If you want, I can:
-
-- Create a `.env.example` file with placeholders.
-- Run `npm run build` and `npx tsc --noEmit` locally (I've already run these successfully).
-- Help prepare a small deployment guide for a specific host (Vercel/Netlify).
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
-
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+npm run lint
+npm run build
+npx deno check supabase/functions/imiisa-api/index.ts
 ```
+
+The SQL authorization scenarios are documented in
+`supabase/tests/family_authorization.test.sql` for execution in a disposable
+Supabase test database.

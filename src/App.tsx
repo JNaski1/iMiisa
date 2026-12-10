@@ -1,16 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { User } from "@supabase/supabase-js";
 import {
+  accountRequest,
+  getAppContext,
   ImiisaApiError,
-  listBabies,
-  loginWithPin,
   protectedRequest,
   transcribeDiaryAudio,
   uploadPhoto,
   type ApiComment,
+  type ApiContext,
   type ApiDayEntry,
+  type ApiFamily,
+  type ApiFamilyMember,
   type ApiPhoto,
   type ApiReaction,
+  type FamilyRole,
 } from "./lib/imiisaApi";
+import { supabase } from "./lib/supabase";
 import "./App.css";
 
 type Baby = {
@@ -151,6 +157,14 @@ function getSignedUrlCacheKey(path: string, variant: SignedUrlVariant) {
   return `${variant}:${path}`;
 }
 
+function getAuthenticationModeFromUrl(): "signin" | "password" {
+  const url = new URL(window.location.href);
+  const type =
+    new URLSearchParams(url.hash.slice(1)).get("type") ??
+    url.searchParams.get("type");
+  return type === "invite" || type === "recovery" ? "password" : "signin";
+}
+
 function readCachedSignedUrl(
   cache: Map<string, string>,
   path: string,
@@ -216,48 +230,7 @@ function getPhotoFeatureFailureMessage(error: SupabaseErrorShape, action: "favor
 }
 
 export default function App() {
-  const SESSION_KEY = "imiisa_session";
-  const LEGACY_AUTH_KEY = "imiisa_authenticated";
-  const LEGACY_BABY_KEY = "imiisa_current_baby";
-  const LEGACY_BABY_ID_KEY = "imiisa_current_baby_id";
   const COMMENT_AUTHOR_NAME_KEY = "imiisa_comment_author_name";
-
-  type StoredSession = {
-    token: string;
-    expiresAt: string;
-    baby: Baby;
-  };
-
-  const readSession = (): StoredSession | null => {
-    try {
-      const raw = sessionStorage.getItem(SESSION_KEY);
-      if (!raw) return null;
-      const session = JSON.parse(raw) as StoredSession;
-      if (
-        !session.token ||
-        !session.baby?.id ||
-        !session.expiresAt
-      ) {
-        sessionStorage.removeItem(SESSION_KEY);
-        return null;
-      }
-      return session;
-    } catch {
-      return null;
-    }
-  };
-
-  const writeSession = (session: StoredSession | null) => {
-    try {
-      if (session) sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
-      else sessionStorage.removeItem(SESSION_KEY);
-      sessionStorage.removeItem(LEGACY_AUTH_KEY);
-      sessionStorage.removeItem(LEGACY_BABY_KEY);
-      sessionStorage.removeItem(LEGACY_BABY_ID_KEY);
-    } catch {
-      // ignore
-    }
-  };
 
   const readCommentAuthorName = (): string | null => {
     try {
@@ -278,19 +251,44 @@ export default function App() {
     }
   };
 
-  const initialSession = readSession();
-  const initialBaby = initialSession?.baby ?? null;
-  const initialBabyId = initialBaby?.id ?? null;
   const initialCommentAuthorName = readCommentAuthorName();
 
-  const [sessionToken, setSessionToken] = useState<string | null>(() => initialSession?.token ?? null);
-  const [authenticated, setAuthenticated] = useState<boolean>(() => !!initialSession);
-  const [currentBaby, setCurrentBaby] = useState<Baby | null>(() => initialBaby);
-  const [babies, setBabies] = useState<Baby[]>([]);
-  const [selectedBabyId, setSelectedBabyId] = useState<string>(() => initialBabyId ?? "");
-  const [babiesLoading, setBabiesLoading] = useState(false);
-  const [pinInput, setPinInput] = useState("");
-  const [pinError, setPinError] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authMode, setAuthMode] = useState<"signin" | "signup" | "reset" | "password">(
+    getAuthenticationModeFromUrl,
+  );
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authName, setAuthName] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authMessage, setAuthMessage] = useState<string | null>(null);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [appContext, setAppContext] = useState<ApiContext | null>(null);
+  const [contextLoading, setContextLoading] = useState(false);
+  const [contextError, setContextError] = useState<string | null>(null);
+  const [families, setFamilies] = useState<ApiFamily[]>([]);
+  const [currentFamilyId, setCurrentFamilyId] = useState("");
+  const [currentBaby, setCurrentBaby] = useState<Baby | null>(null);
+  const [selectedBabyId, setSelectedBabyId] = useState("");
+  const [newFamilyName, setNewFamilyName] = useState("");
+  const [newBabyName, setNewBabyName] = useState("");
+  const [newBabyBirthDate, setNewBabyBirthDate] = useState("");
+  const [newFamilyDialogOpen, setNewFamilyDialogOpen] = useState(false);
+  const [familyDialogOpen, setFamilyDialogOpen] = useState(false);
+  const [familyMembers, setFamilyMembers] = useState<ApiFamilyMember[]>([]);
+  const [familyMembersLoading, setFamilyMembersLoading] = useState(false);
+  const [familyMemberError, setFamilyMemberError] = useState<string | null>(null);
+  const [inviteName, setInviteName] = useState("");
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState<FamilyRole>("viewer");
+  const authenticated = authUser !== null;
+  const sessionToken = currentBaby?.id ?? null;
+  const babies =
+    families.find((family) => family.id === currentFamilyId)?.babies ?? [];
+  const currentRole =
+    families.find((family) => family.id === currentFamilyId)?.role ?? null;
+  const canWrite = currentRole === "owner" || currentRole === "parent";
 
   const [activeTab, setActiveTab] = useState<MainTab>("photos");
   const [photos, setPhotos] = useState<PhotoRecord[]>([]);
@@ -308,6 +306,8 @@ export default function App() {
 
   const signedUrlCache = useRef<Map<string, string>>(new Map());
   const photosLoadToken = useRef(0);
+  const activeBabyIdRef = useRef<string | null>(null);
+  activeBabyIdRef.current = currentBaby?.id ?? null;
 
   const [viewerOpen, setViewerOpen] = useState(false);
   const [viewerList, setViewerList] = useState<PhotoRecord[]>([]);
@@ -350,21 +350,86 @@ export default function App() {
   const [journalDeleteConfirm, setJournalDeleteConfirm] = useState(false);
 
   useEffect(() => {
-    if (authenticated) return;
-    (async () => {
-      setBabiesLoading(true);
-      try {
-        const rows = await listBabies();
-        setBabies(rows);
-        setSelectedBabyId((prev) => (prev && rows.some((b) => b.id === prev) ? prev : rows[0]?.id ?? ""));
-      } catch (error) {
-        console.error("Virhe ladattaessa vauvalistaa:", error);
-        setBabies([]);
-      } finally {
-        setBabiesLoading(false);
-      }
-    })();
-  }, [authenticated]);
+    let active = true;
+
+    void supabase.auth.getSession().then(({ data, error }) => {
+      if (!active) return;
+      if (error) setAuthError(error.message);
+      setAuthUser(data.session?.user ?? null);
+      setAuthLoading(false);
+    });
+
+    const { data: authListener } = supabase.auth.onAuthStateChange(
+      (event, session) => {
+        setAuthUser(session?.user ?? null);
+        if (event === "PASSWORD_RECOVERY") setAuthMode("password");
+        if (
+          event === "SIGNED_IN" &&
+          getAuthenticationModeFromUrl() === "password"
+        ) {
+          setAuthMode("password");
+        }
+        if (event === "SIGNED_OUT") {
+          setAppContext(null);
+          setFamilies([]);
+          setCurrentFamilyId("");
+          setCurrentBaby(null);
+          activeBabyIdRef.current = null;
+          photosLoadToken.current += 1;
+        }
+        setAuthLoading(false);
+      },
+    );
+
+    return () => {
+      active = false;
+      authListener.subscription.unsubscribe();
+    };
+  }, []);
+
+  async function refreshContext() {
+    if (!authUser) return;
+    setContextLoading(true);
+    setContextError(null);
+    try {
+      const context = await getAppContext();
+      setAppContext(context);
+      setFamilies(context.families);
+      setCommentAuthorName(context.user.displayName);
+      writeCommentAuthorName(context.user.displayName);
+
+      const storedFamilyId = localStorage.getItem("imiisa_current_family_id");
+      const nextFamily =
+        context.families.find((family) => family.id === storedFamilyId) ??
+        context.families[0] ??
+        null;
+      const storedBabyId = localStorage.getItem("imiisa_current_baby_id");
+      const nextBaby =
+        nextFamily?.babies.find((baby) => baby.id === storedBabyId) ??
+        nextFamily?.babies[0] ??
+        null;
+
+      setCurrentFamilyId(nextFamily?.id ?? "");
+      setCurrentBaby(nextBaby);
+      setSelectedBabyId(nextBaby?.id ?? "");
+      activeBabyIdRef.current = nextBaby?.id ?? null;
+      photosLoadToken.current += 1;
+    } catch (error) {
+      handleSessionError(error);
+      setContextError(
+        error instanceof Error ? error.message : "Perheiden lataaminen epäonnistui.",
+      );
+    } finally {
+      setContextLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!authUser || authMode === "password") return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void refreshContext();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authUser?.id, authMode]);
 
   function changeTab(tab: MainTab) {
     setActiveTab(tab);
@@ -374,41 +439,90 @@ export default function App() {
     });
   }
 
-  async function handleUnlock() {
-    const babyId = selectedBabyId;
-    const pin = pinInput.trim();
-
-    if (!babyId) {
-      setPinError("Valitse vauva");
-      return;
-    }
-    if (!pin) {
-      setPinError("Anna PIN");
-      return;
-    }
-
+  async function submitAuth() {
+    setAuthSubmitting(true);
+    setAuthError(null);
+    setAuthMessage(null);
     try {
-      const session = await loginWithPin(babyId, pin);
-      const baby: Baby = session.baby;
-      writeSession({ token: session.token, expiresAt: session.expiresAt, baby });
-      setSessionToken(session.token);
-      setCurrentBaby(baby);
-      setAuthenticated(true);
-      setPinInput("");
-      setPinError(null);
+      if (authMode === "password") {
+        if (authPassword.length < 8) {
+          setAuthError("Salasanan pitää olla vähintään 8 merkkiä.");
+          return;
+        }
+        const { error } = await supabase.auth.updateUser({ password: authPassword });
+        if (error) throw error;
+        window.history.replaceState({}, document.title, window.location.pathname);
+        setAuthPassword("");
+        setAuthMode("signin");
+        await refreshContext();
+        return;
+      }
+
+      if (!authEmail.trim()) {
+        setAuthError("Anna sähköpostiosoite.");
+        return;
+      }
+      if (authMode === "reset") {
+        const { error } = await supabase.auth.resetPasswordForEmail(authEmail.trim(), {
+          redirectTo: `${window.location.origin}/`,
+        });
+        if (error) throw error;
+        setAuthMessage("Salasanan palautuslinkki lähetettiin sähköpostiisi.");
+        return;
+      }
+      if (!authPassword) {
+        setAuthError("Anna salasana.");
+        return;
+      }
+      if (authMode === "signup") {
+        if (!authName.trim()) {
+          setAuthError("Anna nimesi.");
+          return;
+        }
+        const { data, error } = await supabase.auth.signUp({
+          email: authEmail.trim(),
+          password: authPassword,
+          options: {
+            data: { display_name: authName.trim() },
+            emailRedirectTo: `${window.location.origin}/`,
+          },
+        });
+        if (error) throw error;
+        if (!data.session) {
+          setAuthMessage("Vahvista sähköpostiosoitteesi viestissä olevasta linkistä.");
+        }
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({
+          email: authEmail.trim(),
+          password: authPassword,
+        });
+        if (error) throw error;
+      }
+      setAuthPassword("");
     } catch (error) {
-      console.error("Virhe kirjautumisessa:", error);
-      setPinError(error instanceof ImiisaApiError ? error.message : "Kirjautuminen epäonnistui. Yritä uudelleen.");
+      setAuthError(error instanceof Error ? error.message : "Kirjautuminen epäonnistui.");
+    } finally {
+      setAuthSubmitting(false);
     }
   }
 
-  function logout() {
-    writeSession(null);
-    setSessionToken(null);
-    setAuthenticated(false);
+  async function logout() {
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      console.error("Uloskirjautuminen epäonnistui:", error);
+      return;
+    }
+    setAuthUser(null);
+    setAuthMode("signin");
+    setAuthEmail("");
+    setAuthPassword("");
+    setAuthError(null);
+    setAppContext(null);
+    setFamilies([]);
+    setCurrentFamilyId("");
     setCurrentBaby(null);
-    setPinInput("");
-    setPinError(null);
+    activeBabyIdRef.current = null;
+    photosLoadToken.current += 1;
     setPhotos([]);
     setDayEntries([]);
     setAllReactions({});
@@ -418,21 +532,163 @@ export default function App() {
 
   function requireSessionToken() {
     if (sessionToken) return sessionToken;
-    logout();
+    void logout();
     throw new ImiisaApiError(401, "SESSION_REQUIRED", "Kirjaudu uudelleen sisään.");
   }
 
   function handleSessionError(error: unknown) {
     if (error instanceof ImiisaApiError && error.status === 401) {
-      logout();
+      void logout();
     }
     return error;
   }
 
-  async function loadDayEntries() {
-    if (!sessionToken) return;
+  async function createFamily() {
+    const name = newFamilyName.trim();
+    if (!name) return;
+    setContextError(null);
     try {
-      const entries = await protectedRequest<ApiDayEntry[]>(sessionToken, "list-day-entries");
+      await accountRequest("create-family", { name });
+      setNewFamilyName("");
+      setNewFamilyDialogOpen(false);
+      await refreshContext();
+    } catch (error) {
+      setContextError(error instanceof Error ? error.message : "Perheen luonti epäonnistui.");
+    }
+  }
+
+  async function createBaby() {
+    if (!currentFamilyId || !newBabyName.trim()) return;
+    setContextError(null);
+    try {
+      await accountRequest("create-baby", {
+        familyId: currentFamilyId,
+        name: newBabyName,
+        birthDate: newBabyBirthDate || null,
+      });
+      setNewBabyName("");
+      setNewBabyBirthDate("");
+      await refreshContext();
+    } catch (error) {
+      setContextError(error instanceof Error ? error.message : "Lapsen luonti epäonnistui.");
+    }
+  }
+
+  function selectFamily(familyId: string) {
+    const family = families.find((item) => item.id === familyId);
+    const nextBaby = family?.babies[0] ?? null;
+    setCurrentFamilyId(family?.id ?? "");
+    setCurrentBaby(nextBaby);
+    setSelectedBabyId(nextBaby?.id ?? "");
+    activeBabyIdRef.current = nextBaby?.id ?? null;
+    setPhotos([]);
+    setDayEntries([]);
+    setAllReactions({});
+    setAllCommentCounts({});
+    setComments([]);
+    setReactions([]);
+    signedUrlCache.current.clear();
+    setViewerOpen(false);
+    localStorage.setItem("imiisa_current_family_id", family?.id ?? "");
+    if (nextBaby) localStorage.setItem("imiisa_current_baby_id", nextBaby.id);
+  }
+
+  function selectBaby(babyId: string) {
+    const baby = babies.find((item) => item.id === babyId) ?? null;
+    setSelectedBabyId(baby?.id ?? "");
+    setCurrentBaby(baby);
+    activeBabyIdRef.current = baby?.id ?? null;
+    photosLoadToken.current += 1;
+    setPhotos([]);
+    setDayEntries([]);
+    setAllReactions({});
+    setAllCommentCounts({});
+    setComments([]);
+    setReactions([]);
+    signedUrlCache.current.clear();
+    setViewerOpen(false);
+    if (baby) localStorage.setItem("imiisa_current_baby_id", baby.id);
+  }
+
+  async function loadFamilyMembers() {
+    if (!currentFamilyId) return;
+    setFamilyMembersLoading(true);
+    setFamilyMemberError(null);
+    try {
+      const members = await accountRequest<ApiFamilyMember[]>(
+        "list-family-members",
+        { familyId: currentFamilyId },
+      );
+      setFamilyMembers(members);
+    } catch (error) {
+      setFamilyMemberError(
+        error instanceof Error ? error.message : "Perheen jäsenten lataaminen epäonnistui.",
+      );
+    } finally {
+      setFamilyMembersLoading(false);
+    }
+  }
+
+  async function inviteFamilyMember() {
+    if (!currentFamilyId || !inviteName.trim() || !inviteEmail.trim()) return;
+    setFamilyMemberError(null);
+    try {
+      await accountRequest("invite-family-member", {
+        familyId: currentFamilyId,
+        name: inviteName,
+        email: inviteEmail,
+        role: inviteRole,
+      });
+      setInviteName("");
+      setInviteEmail("");
+      setInviteRole("viewer");
+      await loadFamilyMembers();
+    } catch (error) {
+      setFamilyMemberError(error instanceof Error ? error.message : "Kutsun lähettäminen epäonnistui.");
+    }
+  }
+
+  async function updateFamilyMember(memberId: string, role: FamilyRole) {
+    setFamilyMemberError(null);
+    try {
+      await accountRequest("update-family-member", {
+        familyId: currentFamilyId,
+        memberId,
+        role,
+      });
+      const changedSelf = familyMembers.find(
+        (member) => member.id === memberId && member.user_id === appContext?.user.id,
+      );
+      if (changedSelf && role !== "owner") {
+        setFamilyDialogOpen(false);
+        await refreshContext();
+        return;
+      }
+      await loadFamilyMembers();
+    } catch (error) {
+      setFamilyMemberError(error instanceof Error ? error.message : "Roolin muuttaminen epäonnistui.");
+    }
+  }
+
+  async function removeFamilyMember(memberId: string) {
+    setFamilyMemberError(null);
+    try {
+      await accountRequest("remove-family-member", {
+        familyId: currentFamilyId,
+        memberId,
+      });
+      await loadFamilyMembers();
+    } catch (error) {
+      setFamilyMemberError(error instanceof Error ? error.message : "Jäsenen poistaminen epäonnistui.");
+    }
+  }
+
+  async function loadDayEntries() {
+    const babyId = sessionToken;
+    if (!babyId) return;
+    try {
+      const entries = await protectedRequest<ApiDayEntry[]>(babyId, "list-day-entries");
+      if (activeBabyIdRef.current !== babyId) return;
       setDayEntries(entries);
     } catch (error) {
       handleSessionError(error);
@@ -627,17 +883,27 @@ export default function App() {
     setNameDialogOpen(true);
   }
 
-  function saveCommentAuthorName() {
+  async function saveCommentAuthorName() {
     const nextName = profileNameInput.trim();
     if (!nextName) {
       setProfileNameError("Nimi ei voi olla tyhjä.");
       return;
     }
-    writeCommentAuthorName(nextName);
-    setCommentAuthorName(nextName);
-    setCommentAuthorError(null);
-    setProfileNameError(null);
-    setNameDialogOpen(false);
+    try {
+      await accountRequest("update-profile", { displayName: nextName });
+      writeCommentAuthorName(nextName);
+      setCommentAuthorName(nextName);
+      setAppContext((current) => current
+        ? { ...current, user: { ...current.user, displayName: nextName } }
+        : current);
+      setCommentAuthorError(null);
+      setProfileNameError(null);
+      setNameDialogOpen(false);
+    } catch (error) {
+      setProfileNameError(
+        error instanceof Error ? error.message : "Nimen tallentaminen epäonnistui.",
+      );
+    }
   }
 
   function mergePhotoUrls(photoId: string, urls: { thumb?: string | null; full?: string | null }) {
@@ -721,7 +987,9 @@ export default function App() {
       return;
     }
     try {
-      const rows = await protectedRequest<ApiReaction[]>(sessionToken, "list-reactions", { photoIds });
+      const babyId = sessionToken;
+      const rows = await protectedRequest<ApiReaction[]>(babyId, "list-reactions", { photoIds });
+      if (activeBabyIdRef.current !== babyId) return;
       const map: Record<string, PhotoReaction[]> = {};
       photoIds.forEach((id) => {
         map[id] = [];
@@ -744,7 +1012,9 @@ export default function App() {
     }
 
     try {
-      const counts = await protectedRequest<Record<string, number>>(sessionToken, "comment-counts", { photoIds });
+      const babyId = sessionToken;
+      const counts = await protectedRequest<Record<string, number>>(babyId, "comment-counts", { photoIds });
+      if (activeBabyIdRef.current !== babyId) return;
       setAllCommentCounts(counts);
     } catch (error) {
       handleSessionError(error);
@@ -753,12 +1023,13 @@ export default function App() {
   }
 
   async function loadAllPhotos() {
-    if (!sessionToken) return;
+    const babyId = sessionToken;
+    if (!babyId) return;
     const loadToken = ++photosLoadToken.current;
     setPhotosLoading(true);
     setPhotoError(null);
     try {
-      const rows = await protectedRequest<ApiPhoto[]>(sessionToken, "list-photos");
+      const rows = await protectedRequest<ApiPhoto[]>(babyId, "list-photos");
       if (rows.length === 0) {
         setPhotos([]);
         setAllReactions({});
@@ -802,6 +1073,7 @@ export default function App() {
       void loadAllCommentCounts(photoIds);
     } catch (error) {
       handleSessionError(error);
+      if (photosLoadToken.current !== loadToken || activeBabyIdRef.current !== babyId) return;
       console.error("loadAllPhotos failed", error);
       setPhotos([]);
       setPhotoError("Kuvien lataus epäonnistui.");
@@ -867,9 +1139,11 @@ export default function App() {
   }, [viewerOpen]);
 
   async function loadReactions(photoId: string): Promise<PhotoReaction[]> {
-    if (!sessionToken) return [];
+    const babyId = sessionToken;
+    if (!babyId) return [];
     try {
-      const fresh = await protectedRequest<ApiReaction[]>(sessionToken, "list-reactions", { photoIds: [photoId] });
+      const fresh = await protectedRequest<ApiReaction[]>(babyId, "list-reactions", { photoIds: [photoId] });
+      if (activeBabyIdRef.current !== babyId) return [];
       setReactions(fresh);
       return fresh;
     } catch (error) {
@@ -894,11 +1168,13 @@ export default function App() {
   }
 
   async function loadComments(photoId: string) {
-    if (!sessionToken) return;
+    const babyId = sessionToken;
+    if (!babyId) return;
     setCommentsLoading(true);
     setCommentError(null);
     try {
-      const loaded = await protectedRequest<ApiComment[]>(sessionToken, "list-comments", { photoId });
+      const loaded = await protectedRequest<ApiComment[]>(babyId, "list-comments", { photoId });
+      if (activeBabyIdRef.current !== babyId) return;
       setComments(loaded);
       setAllCommentCounts((prev) => ({ ...prev, [photoId]: loaded.length }));
     } catch (error) {
@@ -1211,9 +1487,14 @@ export default function App() {
                     key={entry.key}
                     className={`memory-card ${hasPhotos ? "filled" : "empty"}`}
                     onClick={() => {
+                      if (!canWrite && hasPhotos) {
+                        openViewer(entry.photos, 0);
+                        return;
+                      }
                       setPhotoError(null);
-                      setMemoryPhotoPickerLabel(entry.label);
+                      if (canWrite) setMemoryPhotoPickerLabel(entry.label);
                     }}
+                    disabled={!canWrite && !hasPhotos}
                   >
                     {hasPhotos ? (
                       <div className={`memory-card-preview count-${previewPhotos.length}`}>
@@ -1313,25 +1594,29 @@ export default function App() {
                     className="photo-card"
                     onClick={() => openViewer(activePhotos, indexInActive)}
                   >
-                    <span
-                      className={`favorite-badge ${photo.is_favorite ? "active" : ""}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void toggleFavorite(photo);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
+                    {canWrite ? (
+                      <span
+                        className={`favorite-badge ${photo.is_favorite ? "active" : ""}`}
+                        onClick={(e) => {
                           e.stopPropagation();
                           void toggleFavorite(photo);
-                        }
-                      }}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={photo.is_favorite ? "Poista suosikeista" : "Lisää suosikiksi"}
-                    >
-                      {photo.is_favorite ? "❤️" : "♡"}
-                    </span>
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            void toggleFavorite(photo);
+                          }
+                        }}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={photo.is_favorite ? "Poista suosikeista" : "Lisää suosikiksi"}
+                      >
+                        {photo.is_favorite ? "❤️" : "♡"}
+                      </span>
+                    ) : photo.is_favorite ? (
+                      <span className="favorite-badge active" aria-label="Suosikki">❤️</span>
+                    ) : null}
                     {photo.photo_thumb_url ? (
                       <img src={photo.photo_thumb_url} alt={formatPhotoDate(photo.photo_date)} loading="lazy" decoding="async" />
                     ) : (
@@ -1366,6 +1651,47 @@ export default function App() {
     );
   }
 
+  if (authLoading) {
+    return (
+      <div className="app-shell lock-shell">
+        <div className="lock-card">
+          <h1>iMiisa</h1>
+          <p>Ladataan turvallista istuntoa…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (authMode === "password" && authenticated) {
+    return (
+      <div className="app-shell lock-shell">
+        <div className="lock-card">
+          <h1>Aseta salasana</h1>
+          <p>Viimeistele kirjautumislinkki asettamalla itsellesi salasana.</p>
+          <label className="field-label">Uusi salasana</label>
+          <input
+            className="input"
+            type="password"
+            autoComplete="new-password"
+            minLength={8}
+            value={authPassword}
+            onChange={(event) => {
+              setAuthPassword(event.target.value);
+              setAuthError(null);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void submitAuth();
+            }}
+          />
+          {authError && <div className="error-text">{authError}</div>}
+          <button className="primary-btn" onClick={() => void submitAuth()} disabled={authSubmitting}>
+            {authSubmitting ? "Tallennetaan…" : "Tallenna salasana"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!authenticated) {
     return (
       <div className="app-shell lock-shell">
@@ -1381,51 +1707,153 @@ export default function App() {
           <h1>iMiisa</h1>
           <p>Perheen päiväkirja</p>
 
-          <label className="field-label">Valitse vauva</label>
-          <select
-            className="input"
-            value={selectedBabyId}
-            onChange={(e) => {
-              setSelectedBabyId(e.target.value);
-              setPinError(null);
-            }}
-            disabled={babiesLoading || babies.length === 0}
-          >
-            {babiesLoading ? (
-              <option>Ladataan vauvoja...</option>
-            ) : babies.length === 0 ? (
-              <option>Vauvoja ei löytynyt</option>
-            ) : (
-              babies.map((baby) => (
-                <option key={baby.id} value={baby.id}>
-                  {baby.name}
-                </option>
-              ))
-            )}
-          </select>
+          {authMode === "signup" && (
+            <>
+              <label className="field-label">Nimi</label>
+              <input
+                className="input"
+                autoComplete="name"
+                value={authName}
+                onChange={(event) => setAuthName(event.target.value)}
+              />
+            </>
+          )}
 
-          <label className="field-label">PIN</label>
+          <label className="field-label">Sähköposti</label>
           <input
             className="input"
-            type="password"
-            inputMode="numeric"
-            pattern="[0-9]*"
-            value={pinInput}
-            onChange={(e) => {
-              setPinInput(e.target.value);
-              setPinError(null);
+            type="email"
+            autoComplete="email"
+            value={authEmail}
+            onChange={(event) => {
+              setAuthEmail(event.target.value);
+              setAuthError(null);
             }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void handleUnlock();
-            }}
-            placeholder="••••"
           />
 
-          {pinError && <div className="error-text">{pinError}</div>}
+          {authMode !== "reset" && (
+            <>
+              <label className="field-label">Salasana</label>
+              <input
+                className="input"
+                type="password"
+                autoComplete={authMode === "signup" ? "new-password" : "current-password"}
+                value={authPassword}
+                onChange={(event) => {
+                  setAuthPassword(event.target.value);
+                  setAuthError(null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") void submitAuth();
+                }}
+              />
+            </>
+          )}
 
-          <button className="primary-btn" onClick={() => void handleUnlock()} disabled={babiesLoading || !selectedBabyId}>
-            Kirjaudu sisään
+          {authError && <div className="error-text">{authError}</div>}
+          {authMessage && <div className="success-text">{authMessage}</div>}
+
+          <button className="primary-btn" onClick={() => void submitAuth()} disabled={authSubmitting}>
+            {authSubmitting
+              ? "Odota…"
+              : authMode === "signup"
+                ? "Rekisteröidy"
+                : authMode === "reset"
+                  ? "Lähetä palautuslinkki"
+                  : "Kirjaudu sisään"}
           </button>
+          <div className="auth-links">
+            <button
+              className="text-btn"
+              onClick={() => {
+                setAuthMode(authMode === "signup" ? "signin" : "signup");
+                setAuthError(null);
+                setAuthMessage(null);
+              }}
+            >
+              {authMode === "signup" ? "Minulla on jo tili" : "Luo käyttäjätili"}
+            </button>
+            {authMode !== "signup" && (
+              <button
+                className="text-btn"
+                onClick={() => {
+                  setAuthMode(authMode === "reset" ? "signin" : "reset");
+                  setAuthError(null);
+                  setAuthMessage(null);
+                }}
+              >
+                {authMode === "reset" ? "Takaisin kirjautumiseen" : "Unohditko salasanan?"}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (contextLoading && !appContext) {
+    return (
+      <div className="app-shell lock-shell">
+        <div className="lock-card">
+          <h1>iMiisa</h1>
+          <p>Ladataan perheitä…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (families.length === 0) {
+    return (
+      <div className="app-shell lock-shell">
+        <div className="lock-card">
+          <h1>Tervetuloa iMiisaan</h1>
+          <p>Luo oma perhe tai pyydä perheen Owneria kutsumaan sinut.</p>
+          <label className="field-label">Perheen nimi</label>
+          <input
+            className="input"
+            value={newFamilyName}
+            onChange={(event) => setNewFamilyName(event.target.value)}
+          />
+          {contextError && <div className="error-text">{contextError}</div>}
+          <button className="primary-btn" onClick={() => void createFamily()} disabled={!newFamilyName.trim()}>
+            Luo perhe
+          </button>
+          <button className="text-btn" onClick={() => void logout()}>Kirjaudu ulos</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentBaby) {
+    return (
+      <div className="app-shell lock-shell">
+        <div className="lock-card">
+          <h1>{families.find((family) => family.id === currentFamilyId)?.name}</h1>
+          <p>Perheessä ei ole vielä vauvoja.</p>
+          {currentRole === "owner" ? (
+            <>
+              <label className="field-label">Lapsen nimi</label>
+              <input
+                className="input"
+                value={newBabyName}
+                onChange={(event) => setNewBabyName(event.target.value)}
+              />
+              <label className="field-label">Syntymäpäivä</label>
+              <input
+                className="input"
+                type="date"
+                value={newBabyBirthDate}
+                onChange={(event) => setNewBabyBirthDate(event.target.value)}
+              />
+              {contextError && <div className="error-text">{contextError}</div>}
+              <button className="primary-btn" onClick={() => void createBaby()} disabled={!newBabyName.trim()}>
+                Lisää lapsi
+              </button>
+            </>
+          ) : (
+            <p>Pyydä perheen Owneria lisäämään lapsen tiedot.</p>
+          )}
+          <button className="text-btn" onClick={() => void logout()}>Kirjaudu ulos</button>
         </div>
       </div>
     );
@@ -1436,9 +1864,37 @@ export default function App() {
       <header className="topbar">
         <div>
           <div className="topbar-title">iMiisa</div>
-          <div className="topbar-subtitle">{currentBaby?.name ?? "Päiväkirja"}</div>
+          <div className="topbar-subtitle">
+            {families.find((family) => family.id === currentFamilyId)?.name ?? "Päiväkirja"}
+            {currentBaby ? ` · ${currentBaby.name}` : ""}
+          </div>
         </div>
         <div className="topbar-actions">
+          {families.length > 1 && (
+            <select
+              className="topbar-select"
+              aria-label="Valitse perhe"
+              value={currentFamilyId}
+              onChange={(event) => selectFamily(event.target.value)}
+            >
+              {families.map((family) => (
+                <option key={family.id} value={family.id}>{family.name}</option>
+              ))}
+            </select>
+          )}
+          {babies.length > 1 && (
+            <select
+              className="topbar-select"
+              aria-label="Valitse lapsi"
+              value={selectedBabyId}
+              onChange={(event) => selectBaby(event.target.value)}
+            >
+              {babies.map((baby) => (
+                <option key={baby.id} value={baby.id}>{baby.name}</option>
+              ))}
+            </select>
+          )}
+          <span className={`role-badge role-${currentRole}`}>{currentRole}</span>
           <button
             className="profile-icon-btn"
             aria-label="Profiilivalikko"
@@ -1448,10 +1904,36 @@ export default function App() {
           </button>
           {profileMenuOpen && (
             <div className="profile-menu">
-              <button className="profile-menu-item" onClick={openNameDialog}>
-                Vaihda kommenttinimi
+              {currentRole === "owner" && (
+                <button
+                  className="profile-menu-item"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    setFamilyDialogOpen(true);
+                    void loadFamilyMembers();
+                  }}
+                >
+                  Hallitse perhettä
+                </button>
+              )}
+              {appContext?.user.email && (
+                <div className="profile-menu-email">{appContext.user.email}</div>
+              )}
+              <button
+                className="profile-menu-item"
+                onClick={() => {
+                  setProfileMenuOpen(false);
+                  setNewFamilyDialogOpen(true);
+                  setNewFamilyName("");
+                  setContextError(null);
+                }}
+              >
+                Luo uusi perhe
               </button>
-              <button className="profile-menu-item" onClick={logout}>
+              <button className="profile-menu-item" onClick={openNameDialog}>
+                Vaihda nimi
+              </button>
+              <button className="profile-menu-item" onClick={() => void logout()}>
                 Kirjaudu ulos
               </button>
             </div>
@@ -1460,7 +1942,7 @@ export default function App() {
       </header>
 
       <main className="content">
-        <section className="upload-card">
+        {canWrite && <section className="upload-card">
           <div className="upload-header">
             <h2>Lisää kuva</h2>
             <span>{photos.length} kuvaa yhteensä</span>
@@ -1499,7 +1981,7 @@ export default function App() {
           <input ref={fileInputRef} className="hidden-input" type="file" accept="image/*" onChange={onFileSelected} />
           {photoMessage && <div className="success-text">{photoMessage}</div>}
           {photoError && <div className="error-text">{photoError}</div>}
-        </section>
+        </section>}
 
         <nav className="tabs" aria-label="Päänavigaatio">
           <button className={`tab-btn ${activeTab === "photos" ? "active" : ""}`} onClick={() => changeTab("photos")}>
@@ -1538,6 +2020,164 @@ export default function App() {
 
         {renderGallery()}
       </main>
+
+      {newFamilyDialogOpen && (
+        <div className="dialog-overlay" role="dialog" aria-modal="true" aria-labelledby="new-family-title">
+          <div className="name-dialog">
+            <div className="name-dialog-title" id="new-family-title">Luo uusi perhe</div>
+            <label className="field-label">Perheen nimi</label>
+            <input
+              className="input"
+              value={newFamilyName}
+              onChange={(event) => setNewFamilyName(event.target.value)}
+              autoFocus
+            />
+            {contextError && <div className="error-text">{contextError}</div>}
+            <div className="name-dialog-actions">
+              <button className="chip-btn" onClick={() => setNewFamilyDialogOpen(false)}>
+                Peruuta
+              </button>
+              <button
+                className="primary-btn"
+                onClick={() => void createFamily()}
+                disabled={!newFamilyName.trim()}
+              >
+                Luo perhe
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {familyDialogOpen && currentRole === "owner" && (
+        <div
+          className="dialog-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="family-management-title"
+        >
+          <div className="name-dialog family-dialog">
+            <div className="dialog-title-row">
+              <h2 id="family-management-title">Hallitse perhettä</h2>
+              <button
+                className="viewer-close inline-close"
+                aria-label="Sulje perheen hallinta"
+                onClick={() => setFamilyDialogOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <section className="family-admin-section">
+              <h3>Lapset</h3>
+              <div className="family-baby-list">
+                {babies.map((baby) => (
+                  <span className="member-status-pill" key={baby.id}>{baby.name}</span>
+                ))}
+              </div>
+              <div className="family-invite-row">
+                <input
+                  className="input"
+                  placeholder="Lapsen nimi"
+                  value={newBabyName}
+                  onChange={(event) => setNewBabyName(event.target.value)}
+                />
+                <input
+                  className="input"
+                  type="date"
+                  value={newBabyBirthDate}
+                  onChange={(event) => setNewBabyBirthDate(event.target.value)}
+                />
+                <button
+                  className="primary-btn"
+                  onClick={() => void createBaby()}
+                  disabled={!newBabyName.trim()}
+                >
+                  Lisää lapsi
+                </button>
+              </div>
+            </section>
+
+            <section className="family-admin-section">
+              <h3>Perheen jäsenet</h3>
+              {familyMembersLoading ? (
+                <p>Ladataan jäseniä…</p>
+              ) : (
+                <div className="family-member-list">
+                  {familyMembers.map((member) => (
+                    <div className="family-member-row" key={member.id}>
+                      <div>
+                        <strong>{member.invited_name || member.invited_email}</strong>
+                        <div className="family-member-email">{member.invited_email}</div>
+                        {member.status === "pending" && (
+                          <span className="member-status-pill pending">Kutsu odottaa</span>
+                        )}
+                      </div>
+                      <div className="family-member-actions">
+                        <select
+                          className="input"
+                          aria-label={`Rooli käyttäjälle ${member.invited_name || member.invited_email}`}
+                          value={member.role}
+                          onChange={(event) =>
+                            void updateFamilyMember(member.id, event.target.value as FamilyRole)
+                          }
+                        >
+                          <option value="owner">Owner</option>
+                          <option value="parent">Parent</option>
+                          <option value="viewer">Viewer</option>
+                        </select>
+                        <button
+                          className="text-btn danger"
+                          onClick={() => void removeFamilyMember(member.id)}
+                        >
+                          Poista
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="family-admin-section">
+              <h3>Kutsu jäsen</h3>
+              <div className="family-invite-grid">
+                <input
+                  className="input"
+                  placeholder="Nimi"
+                  value={inviteName}
+                  onChange={(event) => setInviteName(event.target.value)}
+                />
+                <input
+                  className="input"
+                  type="email"
+                  placeholder="sahkoposti@esimerkki.fi"
+                  value={inviteEmail}
+                  onChange={(event) => setInviteEmail(event.target.value)}
+                />
+                <select
+                  className="input"
+                  aria-label="Kutsuttavan rooli"
+                  value={inviteRole}
+                  onChange={(event) => setInviteRole(event.target.value as FamilyRole)}
+                >
+                  <option value="viewer">Viewer</option>
+                  <option value="parent">Parent</option>
+                  <option value="owner">Owner</option>
+                </select>
+                <button
+                  className="primary-btn"
+                  onClick={() => void inviteFamilyMember()}
+                  disabled={!inviteName.trim() || !inviteEmail.trim()}
+                >
+                  Lähetä kutsu
+                </button>
+              </div>
+            </section>
+            {familyMemberError && <div className="error-text">{familyMemberError}</div>}
+          </div>
+        </div>
+      )}
 
       {memoryPhotoPickerLabel && (
         <div
@@ -1640,7 +2280,7 @@ export default function App() {
               </button>
             </div>
 
-            {journalPhase === "ready" && (
+            {canWrite && journalPhase === "ready" && (
               <div className="journal-recording">
                 <div className="journal-state">Valmis saneluun</div>
                 <button
@@ -1704,7 +2344,7 @@ export default function App() {
               </div>
             )}
 
-            {(journalPhase === "review" || journalPhase === "saving") && (
+            {canWrite && (journalPhase === "review" || journalPhase === "saving") && (
               <div className="journal-review">
                 <div className="journal-state">Tarkista päivämerkintä</div>
                 <label className="journal-field">
@@ -1779,6 +2419,19 @@ export default function App() {
               </div>
             )}
 
+            {!canWrite && journalText && (
+              <div className="journal-read-only">
+                <div className="journal-state">Päivän tapahtumat</div>
+                <p>{journalText}</p>
+                {journalOriginal && (
+                  <details>
+                    <summary>Alkuperäinen sanelu</summary>
+                    <p>{journalOriginal}</p>
+                  </details>
+                )}
+              </div>
+            )}
+
             {journalError && <div className="error-text journal-error" role="alert">{journalError}</div>}
           </div>
         </div>
@@ -1806,23 +2459,27 @@ export default function App() {
             </div>
 
             <div className="viewer-body">
-              <div className="viewer-actions">
-                <button className={`favorite-icon-btn ${currentPhoto.is_favorite ? "active" : ""}`} onClick={() => void toggleFavorite(currentPhoto)}>
-                  {currentPhoto.is_favorite ? "❤️" : "♡"}
-                </button>
-                <button className="chip-btn" onClick={() => setMemoryPickerOpen((prev) => !prev)}>
-                  {memoryPickerOpen ? "Sulje muistovalikko" : "📝 Muisto"}
-                </button>
-                <button
-                  className="chip-btn"
-                  onClick={() => openJournal(currentPhoto.photo_date, currentPhoto.id)}
-                >
-                  ✦ Kerro päivän tapahtumat
-                </button>
-                <button className="chip-btn danger" onClick={() => setDeleteConfirmOpen(true)}>
-                  Poista kuva
-                </button>
-              </div>
+              {canWrite ? (
+                <div className="viewer-actions">
+                  <button className={`favorite-icon-btn ${currentPhoto.is_favorite ? "active" : ""}`} onClick={() => void toggleFavorite(currentPhoto)}>
+                    {currentPhoto.is_favorite ? "❤️" : "♡"}
+                  </button>
+                  <button className="chip-btn" onClick={() => setMemoryPickerOpen((prev) => !prev)}>
+                    {memoryPickerOpen ? "Sulje muistovalikko" : "📝 Muisto"}
+                  </button>
+                  <button
+                    className="chip-btn"
+                    onClick={() => openJournal(currentPhoto.photo_date, currentPhoto.id)}
+                  >
+                    ✦ Kerro päivän tapahtumat
+                  </button>
+                  <button className="chip-btn danger" onClick={() => setDeleteConfirmOpen(true)}>
+                    Poista kuva
+                  </button>
+                </div>
+              ) : (
+                <div className="read-only-notice">Sinulla on tämän perheen tiedoille katseluoikeus.</div>
+              )}
 
               {deleteConfirmOpen && (
                 <div className="confirm-box">
@@ -1874,7 +2531,8 @@ export default function App() {
                     <button
                       key={emoji}
                       className={`reaction-btn ${reacted ? "active" : ""}`}
-                      onClick={() => void toggleReaction(currentPhoto.id, emoji)}
+                      onClick={() => canWrite && void toggleReaction(currentPhoto.id, emoji)}
+                      disabled={!canWrite}
                     >
                       <span>{emoji}</span>
                       {count > 0 && <span>{count}</span>}
@@ -1891,9 +2549,11 @@ export default function App() {
                   <section className="journal-preview">
                     <div className="journal-preview-heading">Päivän tapahtumat</div>
                     <p>{entry.entry_text}</p>
-                    <button className="text-btn" onClick={() => openJournal(entry.entry_date, currentPhoto.id)}>
-                      Muokkaa
-                    </button>
+                    {canWrite && (
+                      <button className="text-btn" onClick={() => openJournal(entry.entry_date, currentPhoto.id)}>
+                        Muokkaa
+                      </button>
+                    )}
                   </section>
                 );
               })()}
@@ -1960,27 +2620,29 @@ export default function App() {
                             <div className="comment-body">{comment.body}</div>
                             <div className="comment-footer">
                               <span>{formatCommentTime(comment.created_at)}</span>
-                              <div className="comment-actions-inline">
-                                <button
-                                  className="text-btn"
-                                  onClick={() => {
-                                    setEditingCommentId(comment.id);
-                                    setEditingBody(comment.body);
-                                    setDeleteCommentId(null);
-                                  }}
-                                >
-                                  Muokkaa
-                                </button>
-                                <button
-                                  className="text-btn danger"
-                                  onClick={() => {
-                                    setDeleteCommentId(comment.id);
-                                    setEditingCommentId(null);
-                                  }}
-                                >
-                                  Poista
-                                </button>
-                              </div>
+                              {canWrite && (
+                                <div className="comment-actions-inline">
+                                  <button
+                                    className="text-btn"
+                                    onClick={() => {
+                                      setEditingCommentId(comment.id);
+                                      setEditingBody(comment.body);
+                                      setDeleteCommentId(null);
+                                    }}
+                                  >
+                                    Muokkaa
+                                  </button>
+                                  <button
+                                    className="text-btn danger"
+                                    onClick={() => {
+                                      setDeleteCommentId(comment.id);
+                                      setEditingCommentId(null);
+                                    }}
+                                  >
+                                    Poista
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           </>
                         )}
@@ -1990,7 +2652,7 @@ export default function App() {
                 )}
               </div>
 
-              {commentAuthorName ? (
+              {canWrite && commentAuthorName ? (
                 <div className="comment-input-row">
                   <input
                     className="input"
@@ -2005,7 +2667,7 @@ export default function App() {
                     Lähetä
                   </button>
                 </div>
-              ) : (
+              ) : canWrite ? (
                 <div className="author-card">
                   <div className="field-label">Millä nimellä haluat näkyä kommenteissa?</div>
                   <div className="comment-input-row">
@@ -2024,7 +2686,7 @@ export default function App() {
                   </div>
                   {commentAuthorError && <div className="error-text">{commentAuthorError}</div>}
                 </div>
-              )}
+              ) : null}
 
               {commentError && <div className="error-text">{commentError}</div>}
             </div>

@@ -105,19 +105,26 @@ SELECT ok(
 );
 
 SELECT ok(
-  EXISTS (
+  NOT EXISTS (
     SELECT 1
     FROM pg_policies
     WHERE schemaname = 'storage'
       AND tablename = 'objects'
       AND policyname = 'storage_daily_photos_insert_family_editor'
   ),
-  'Storage family editor upload policy exists'
+  'direct Storage upload policy does not exist'
 );
 
 SELECT ok(
-  NOT has_table_privilege('authenticated', 'storage.objects', 'INSERT'),
-  'Storage writes are backend-only'
+  NOT EXISTS (
+    SELECT 1
+    FROM pg_policies
+    WHERE schemaname = 'storage'
+      AND tablename = 'objects'
+      AND cmd IN ('INSERT', 'UPDATE', 'DELETE')
+      AND 'authenticated' = ANY (roles)
+  ),
+  'authenticated Storage writes have no RLS policies'
 );
 
 SELECT ok(

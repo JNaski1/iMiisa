@@ -53,7 +53,7 @@ Do not deploy the KVH changes without a separate production approval.
 2. Apply and verify the two KVH migrations.
 3. Configure Supabase Auth email/password and the production Site URL.
 4. Set Edge Function secrets:
-   - `IMIISA_ALLOWED_ORIGINS`: `https://i-miisa.vercel.app`.
+   - `IMIISA_ALLOWED_ORIGINS`: `https://i-miisa.vercel.app,https://imiisa.fi,https://www.imiisa.fi`.
    - `RESEND_API_KEY`: Supabase Secret Manager secret used by the Auth email
      hook.
    - `AUTH_EMAIL_HOOK_SECRET`: Standard Webhooks secret in
@@ -61,7 +61,7 @@ Do not deploy the KVH changes without a separate production approval.
      email hook.
    - `AUTH_EMAIL_FROM`: verified Resend sender, for example
      `iMiisa <noreply@example.fi>`.
-   - `IMIISA_SITE_URL`: `https://i-miisa.vercel.app`.
+   - `IMIISA_SITE_URL`: `https://imiisa.fi`.
    - `OPENAI_API_KEY`: only if diary transcription is enabled.
 5. Deploy both functions with JWT verification enabled for `imiisa-api` and
    disabled only for the authenticated `send-auth-email` hook:
@@ -77,8 +77,8 @@ Do not deploy the KVH changes without a separate production approval.
    `supabase/config.jsonc` declares the production hook and function JWT
    settings. Configure the hook once for signup, invitation and password
    recovery emails.
-7. Set Supabase Auth Site URL to `https://i-miisa.vercel.app` and add
-   `https://i-miisa.vercel.app/` to Redirect URLs. Do not use `localhost` in
+7. Set Supabase Auth Site URL to `https://imiisa.fi` and add
+   `https://imiisa.fi/` to Redirect URLs. Do not use `localhost` in
    production.
 8. Build and deploy the frontend after the functions and Auth configuration
    are active:

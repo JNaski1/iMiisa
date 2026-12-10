@@ -3,6 +3,12 @@
   "project_id": "imiisa",
 
   "auth": {
+    "site_url": "https://imiisa.fi",
+    "additional_redirect_urls": ["https://imiisa.fi/"],
+    "minimum_password_length": 8,
+    "email": {
+      "enable_confirmations": true
+    },
     "hook": {
       "send_email": {
         "enabled": true,

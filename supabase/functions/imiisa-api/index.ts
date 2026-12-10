@@ -377,8 +377,10 @@ async function inviteMember(
   };
 
   let emailSent = false;
+  const redirectUrl = new URL(`${origin ?? allowedOrigins[0]}/`);
+  redirectUrl.searchParams.set("auth_action", "invite");
   if (!existingUserId) {
-    const redirectTo = `${origin ?? allowedOrigins[0]}/`;
+    const redirectTo = redirectUrl.toString();
     const { error: inviteError } = await admin.auth.admin.inviteUserByEmail(email, {
       data: { display_name: invitedName },
       redirectTo,
@@ -396,7 +398,7 @@ async function inviteMember(
       email,
       options: {
         shouldCreateUser: false,
-        emailRedirectTo: `${origin ?? allowedOrigins[0]}/`,
+        emailRedirectTo: redirectUrl.toString(),
       },
     });
     if (loginLinkError) {

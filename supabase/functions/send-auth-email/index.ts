@@ -116,6 +116,11 @@ Deno.serve(async (request) => {
   if (redirectUrl.origin !== siteOrigin.origin) {
     return json({ error: "Redirect URL is not allowed" }, 400);
   }
+  if (action === "invite") {
+    redirectUrl.searchParams.set("auth_action", "invite");
+  } else if (action === "recovery") {
+    redirectUrl.searchParams.set("auth_action", "recovery");
+  }
 
   const verifyUrl = new URL("/auth/v1/verify", supabaseUrl!);
   verifyUrl.searchParams.set("token", tokenHash);

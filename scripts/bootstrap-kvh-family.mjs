@@ -53,7 +53,7 @@ for (const member of members) {
     member.email,
     {
       data: { display_name: member.name },
-      redirectTo: `${siteUrl.replace(/\/$/, "")}/`,
+      redirectTo: `${siteUrl.replace(/\/$/, "")}/?auth_action=invite`,
     },
   );
   if (inviteError) throw inviteError;

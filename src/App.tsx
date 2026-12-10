@@ -16,7 +16,12 @@ import {
   type ApiReaction,
   type FamilyRole,
 } from "./lib/imiisaApi";
-import { supabase } from "./lib/supabase";
+import { initialAuthCallback, supabase } from "./lib/supabase";
+import {
+  consumeAuthCallback,
+  createAuthRedirectUrl,
+  resolveAuthCallback,
+} from "./lib/authCallback";
 import "./App.css";
 
 type Baby = {
@@ -157,14 +162,6 @@ function getSignedUrlCacheKey(path: string, variant: SignedUrlVariant) {
   return `${variant}:${path}`;
 }
 
-function getAuthenticationModeFromUrl(): "signin" | "password" {
-  const url = new URL(window.location.href);
-  const type =
-    new URLSearchParams(url.hash.slice(1)).get("type") ??
-    url.searchParams.get("type");
-  return type === "invite" || type === "recovery" ? "password" : "signin";
-}
-
 function readCachedSignedUrl(
   cache: Map<string, string>,
   path: string,
@@ -256,8 +253,9 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authMode, setAuthMode] = useState<"signin" | "signup" | "reset" | "password">(
-    getAuthenticationModeFromUrl,
+    initialAuthCallback.action ? "password" : "signin",
   );
+  const authCallbackRef = useRef(initialAuthCallback);
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authName, setAuthName] = useState("");
@@ -354,7 +352,21 @@ export default function App() {
 
     void supabase.auth.getSession().then(({ data, error }) => {
       if (!active) return;
-      if (error) setAuthError(error.message);
+      const callback = authCallbackRef.current;
+      const resolved = resolveAuthCallback(callback, Boolean(data.session));
+      if (resolved.failed) {
+        authCallbackRef.current = consumeAuthCallback();
+        setAuthMode("signin");
+        setAuthError(
+          "Kirjautumislinkki on virheellinen tai vanhentunut. Kirjaudu sisään tai pyydä uusi linkki.",
+        );
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete("auth_action");
+        cleanUrl.hash = "";
+        window.history.replaceState({}, document.title, cleanUrl.toString());
+      } else if (error) {
+        setAuthError(error.message);
+      }
       setAuthUser(data.session?.user ?? null);
       setAuthLoading(false);
     });
@@ -362,10 +374,10 @@ export default function App() {
     const { data: authListener } = supabase.auth.onAuthStateChange(
       (event, session) => {
         setAuthUser(session?.user ?? null);
-        if (event === "PASSWORD_RECOVERY") setAuthMode("password");
+        const callbackAction = authCallbackRef.current.action;
         if (
-          event === "SIGNED_IN" &&
-          getAuthenticationModeFromUrl() === "password"
+          event === "PASSWORD_RECOVERY" ||
+          (event === "SIGNED_IN" && callbackAction)
         ) {
           setAuthMode("password");
         }
@@ -449,9 +461,22 @@ export default function App() {
           setAuthError("Salasanan pitää olla vähintään 8 merkkiä.");
           return;
         }
+        const { data: sessionData } = await supabase.auth.getSession();
+        if (!sessionData.session) {
+          authCallbackRef.current = consumeAuthCallback();
+          setAuthMode("signin");
+          setAuthError(
+            "Kirjautumislinkki on vanhentunut. Kirjaudu sisään tai pyydä uusi linkki.",
+          );
+          return;
+        }
         const { error } = await supabase.auth.updateUser({ password: authPassword });
         if (error) throw error;
-        window.history.replaceState({}, document.title, window.location.pathname);
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete("auth_action");
+        cleanUrl.hash = "";
+        window.history.replaceState({}, document.title, cleanUrl.toString());
+        authCallbackRef.current = consumeAuthCallback();
         setAuthPassword("");
         setAuthMode("signin");
         await refreshContext();
@@ -464,7 +489,10 @@ export default function App() {
       }
       if (authMode === "reset") {
         const { error } = await supabase.auth.resetPasswordForEmail(authEmail.trim(), {
-          redirectTo: `${window.location.origin}/`,
+          redirectTo: createAuthRedirectUrl(
+            `${window.location.origin}/`,
+            "recovery",
+          ),
         });
         if (error) throw error;
         setAuthMessage("Salasanan palautuslinkki lähetettiin sähköpostiisi.");

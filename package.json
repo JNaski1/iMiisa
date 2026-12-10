@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
+    "test:auth": "node --experimental-strip-types --test scripts/auth-callback.test.ts",
     "security:test": "node scripts/test-supabase.mjs",
     "kvh:invite": "node scripts/bootstrap-kvh-family.mjs"
   },

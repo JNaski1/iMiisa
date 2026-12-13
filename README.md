@@ -20,7 +20,8 @@ baby-scoped data. Roles are:
 
 - `owner`: manages the family, members, invitations and babies.
 - `parent`: reads and edits baby diary data.
-- `viewer`: read-only access to the family's baby diary.
+- `viewer`: views diary data and can comment on photos and add personal emoji
+  reactions, but cannot manage family or diary content.
 
 Authorization is enforced in both Supabase RLS policies and `imiisa-api`.
 Family ownership is checked before data is read or changed, and Storage access
@@ -35,6 +36,7 @@ Apply migrations in filename order:
 
 1. `supabase/migrations/20261209_01_create_family_authorization.sql`
 2. `supabase/migrations/20261209_02_seed_naski_laitinen_family.sql`
+3. `supabase/migrations/20261213_01_enable_viewer_social_interactions.sql`
 
 The second migration creates `Naski-Laitinen`, adds the four requested pending
 members, attaches Miisa, and moves `Lähderinne` and `Baby Burrito` into an
@@ -44,6 +46,11 @@ comments, reactions, journal entries or Storage object paths.
 The additive KVH migrations intentionally retain the old PIN columns during the
 cutover. Remove them only in a later, separately approved migration after the
 new frontend and Edge Function are verified.
+
+The social interaction migration keeps existing comments and reactions intact.
+New comments and reactions use the authenticated Supabase user ID for
+ownership. Comment and reaction deletion is limited to that user, and a
+partial unique index prevents one user from adding the same emoji twice.
 
 ## Production cutover
 

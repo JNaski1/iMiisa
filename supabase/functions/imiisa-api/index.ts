@@ -7,6 +7,7 @@ const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ALLOWED_ROLES = ["owner", "parent", "viewer"] as const;
+const ALLOWED_REACTIONS = ["❤️", "😍", "🥰", "😂"] as const;
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL");
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -640,10 +641,6 @@ async function handleBabyOperation(
     "save-day-entry",
     "delete-day-entry",
     "summarize-day-entry",
-    "toggle-reaction",
-    "add-comment",
-    "update-comment",
-    "delete-comment",
     "delete-photo",
   ].includes(operation)
     ? "editor"
@@ -771,16 +768,40 @@ async function handleBabyOperation(
       if (photoIds.length === 0) return success([], origin);
       const { data, error } = await context.client
         .from("photo_reactions")
-        .select("id, photo_id, emoji")
+        .select("id, photo_id, emoji, created_by")
         .eq("baby_id", babyId)
         .in("photo_id", photoIds);
       if (error) throw error;
-      return success(data ?? [], origin);
+      const reactionRows = data ?? [];
+      const userIds = [...new Set(
+        reactionRows
+          .map((reaction) => reaction.created_by)
+          .filter((userId): userId is string => typeof userId === "string"),
+      )];
+      const { data: profiles, error: profileError } = userIds.length === 0
+        ? { data: [], error: null }
+        : await admin
+            .from("profiles")
+            .select("user_id, display_name")
+            .in("user_id", userIds);
+      if (profileError) throw profileError;
+      const nameByUser = new Map(
+        (profiles ?? []).map((profile) => [profile.user_id, profile.display_name]),
+      );
+      return success(
+        reactionRows.map((reaction) => ({
+          ...reaction,
+          reactor_name: reaction.created_by
+            ? nameByUser.get(reaction.created_by) ?? "Perheen jäsen"
+            : "Perheen jäsen",
+        })),
+        origin,
+      );
     }
     case "toggle-reaction": {
       const photo = await assertBabyPhoto(context, body.photoId, babyId);
       const emoji = requireString(body.emoji, "Reaktio", 8);
-      if (!["❤️", "😍", "🥰", "😂"].includes(emoji)) {
+      if (!ALLOWED_REACTIONS.includes(emoji as (typeof ALLOWED_REACTIONS)[number])) {
         throw new ApiError(400, "INVALID_REACTION", "Reaktio ei ole kelvollinen.");
       }
       const { data: existing, error: findError } = await context.client
@@ -789,7 +810,7 @@ async function handleBabyOperation(
         .eq("photo_id", photo.id)
         .eq("baby_id", babyId)
         .eq("emoji", emoji)
-        .limit(1)
+        .eq("created_by", context.userId)
         .maybeSingle();
       if (findError) throw findError;
       if (existing) {
@@ -797,7 +818,8 @@ async function handleBabyOperation(
           .from("photo_reactions")
           .delete()
           .eq("id", existing.id)
-          .eq("baby_id", babyId);
+          .eq("baby_id", babyId)
+          .eq("created_by", context.userId);
         if (error) throw error;
       } else {
         const { error } = await context.client
@@ -835,7 +857,7 @@ async function handleBabyOperation(
       const photo = await assertBabyPhoto(context, body.photoId, babyId);
       const { data, error } = await context.client
         .from("photo_comments")
-        .select("id, photo_id, body, created_at, author_name")
+        .select("id, photo_id, body, created_at, author_name, created_by")
         .eq("photo_id", photo.id)
         .eq("baby_id", babyId)
         .order("created_at", { ascending: true });
@@ -845,22 +867,15 @@ async function handleBabyOperation(
     case "add-comment": {
       const photo = await assertBabyPhoto(context, body.photoId, babyId);
       const comment = requireString(body.body, "Kommentti", 5000);
-      const { data: profile, error: profileError } = await context.client
-        .from("profiles")
-        .select("display_name")
-        .eq("user_id", context.userId)
-        .single();
-      if (profileError) throw profileError;
       const { data, error } = await context.client
         .from("photo_comments")
         .insert({
           photo_id: photo.id,
           baby_id: babyId,
           body: comment,
-          author_name: profile.display_name,
           created_by: context.userId,
         })
-        .select("id, photo_id, body, created_at, author_name")
+        .select("id, photo_id, body, created_at, author_name, created_by")
         .single();
       if (error) throw error;
       return success(data, origin);
@@ -875,7 +890,8 @@ async function handleBabyOperation(
         .eq("id", commentId)
         .eq("photo_id", body.photoId)
         .eq("baby_id", babyId)
-        .select("id, photo_id, body, created_at, author_name")
+        .eq("created_by", context.userId)
+        .select("id, photo_id, body, created_at, author_name, created_by")
         .maybeSingle();
       if (error) throw error;
       if (!data) throw new ApiError(404, "COMMENT_NOT_FOUND", "Kommenttia ei löytynyt.");
@@ -890,6 +906,7 @@ async function handleBabyOperation(
         .eq("id", commentId)
         .eq("photo_id", body.photoId)
         .eq("baby_id", babyId)
+        .eq("created_by", context.userId)
         .select("id")
         .maybeSingle();
       if (error) throw error;

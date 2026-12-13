@@ -46,12 +46,15 @@ type PhotoComment = {
   body: string;
   created_at: string;
   author_name: string | null;
+  created_by: string | null;
 };
 
 type PhotoReaction = {
   id: string;
   photo_id: string;
   emoji: string;
+  created_by: string | null;
+  reactor_name: string;
 };
 
 type JournalPhase =
@@ -317,6 +320,8 @@ export default function App() {
   const [allReactions, setAllReactions] = useState<Record<string, PhotoReaction[]>>({});
   const [allCommentCounts, setAllCommentCounts] = useState<Record<string, number>>({});
   const [reactionError, setReactionError] = useState<string | null>(null);
+  const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
+  const [reactionDetailsEmoji, setReactionDetailsEmoji] = useState<string | null>(null);
 
   const [comments, setComments] = useState<PhotoComment[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
@@ -1231,10 +1236,6 @@ export default function App() {
   async function submitComment(photoId: string) {
     const body = commentInput.trim();
     if (!sessionToken || !body) return;
-    if (!commentAuthorName) {
-      setCommentAuthorError("Anna nimi ennen kommentointia.");
-      return;
-    }
     setCommentError(null);
     setCommentAuthorError(null);
 
@@ -1242,7 +1243,6 @@ export default function App() {
       await protectedRequest<ApiComment>(sessionToken, "add-comment", {
         photoId,
         body,
-        authorName: commentAuthorName,
       });
       setCommentInput("");
       await loadComments(photoId);
@@ -1392,6 +1392,8 @@ export default function App() {
     setDeleteCommentId(null);
     setCommentError(null);
     setReactionError(null);
+    setReactionPickerOpen(false);
+    setReactionDetailsEmoji(null);
     void ensureViewerFullUrl(photo);
     void loadComments(photo.id);
     void loadReactions(photo.id);
@@ -2085,8 +2087,14 @@ export default function App() {
           aria-labelledby="family-management-title"
         >
           <div className="name-dialog family-dialog">
-            <div className="dialog-title-row">
-              <h2 id="family-management-title">Hallitse perhettä</h2>
+            <div className="family-dialog-hero">
+              <div>
+                <span className="family-eyebrow">Perheen hallinta</span>
+                <h2 id="family-management-title">
+                  {families.find((family) => family.id === currentFamilyId)?.name}
+                </h2>
+                <p>Kutsu läheiset mukaan, ja pidä jokaisen oikeudet selkeinä.</p>
+              </div>
               <button
                 className="viewer-close inline-close"
                 aria-label="Sulje perheen hallinta"
@@ -2096,64 +2104,104 @@ export default function App() {
               </button>
             </div>
 
-            <section className="family-admin-section">
-              <h3>Lapset</h3>
+            <section className="family-admin-section family-children-card">
+              <div className="family-section-heading">
+                <div>
+                  <h3>Lapset</h3>
+                  <p>Perheen kuvakokoelmat</p>
+                </div>
+                <span className="family-count">{babies.length}</span>
+              </div>
               <div className="family-baby-list">
                 {babies.map((baby) => (
-                  <span className="member-status-pill" key={baby.id}>{baby.name}</span>
+                  <span className="family-child-chip" key={baby.id}>
+                    <span aria-hidden="true">👶</span>
+                    {baby.name}
+                  </span>
                 ))}
               </div>
-              <div className="family-invite-row">
-                <input
-                  className="input"
-                  placeholder="Lapsen nimi"
-                  value={newBabyName}
-                  onChange={(event) => setNewBabyName(event.target.value)}
-                />
-                <input
-                  className="input"
-                  type="date"
-                  value={newBabyBirthDate}
-                  onChange={(event) => setNewBabyBirthDate(event.target.value)}
-                />
-                <button
-                  className="primary-btn"
-                  onClick={() => void createBaby()}
-                  disabled={!newBabyName.trim()}
-                >
-                  Lisää lapsi
-                </button>
-              </div>
+              <details className="family-add-child">
+                <summary>Lisää lapsi</summary>
+                <div className="family-invite-row">
+                  <input
+                    className="input"
+                    aria-label="Lapsen nimi"
+                    placeholder="Lapsen nimi"
+                    value={newBabyName}
+                    onChange={(event) => setNewBabyName(event.target.value)}
+                  />
+                  <input
+                    className="input"
+                    aria-label="Lapsen syntymäpäivä"
+                    type="date"
+                    value={newBabyBirthDate}
+                    onChange={(event) => setNewBabyBirthDate(event.target.value)}
+                  />
+                  <button
+                    className="primary-btn"
+                    onClick={() => void createBaby()}
+                    disabled={!newBabyName.trim()}
+                  >
+                    Lisää
+                  </button>
+                </div>
+              </details>
             </section>
 
             <section className="family-admin-section">
-              <h3>Perheen jäsenet</h3>
+              <div className="family-section-heading">
+                <div>
+                  <h3>Perheen jäsenet</h3>
+                  <p>{familyMembers.filter((member) => member.status === "active").length} aktiivista jäsentä</p>
+                </div>
+                <span className="family-count">{familyMembers.length}</span>
+              </div>
               {familyMembersLoading ? (
-                <p>Ladataan jäseniä…</p>
+                <div className="family-loading-card">Ladataan jäseniä…</div>
               ) : (
-                <div className="family-member-list">
+                <div className="family-member-card-grid">
                   {familyMembers.map((member) => (
-                    <div className="family-member-row" key={member.id}>
-                      <div>
-                        <strong>{member.invited_name || member.invited_email}</strong>
-                        <div className="family-member-email">{member.invited_email}</div>
+                    <article className="family-member-card" key={member.id}>
+                      <div className="family-member-card-top">
+                        <span className={`member-avatar role-${member.role}`} aria-hidden="true">
+                          {(member.invited_name || member.invited_email).charAt(0).toUpperCase()}
+                        </span>
+                        <div className="family-member-identity">
+                          <strong>{member.invited_name || member.invited_email}</strong>
+                          <div className="family-member-email">{member.invited_email}</div>
+                        </div>
                         {member.status === "pending" && (
-                          <span className="member-status-pill pending">Kutsu odottaa</span>
+                          <span className="member-status-pill pending">Odottaa</span>
                         )}
                       </div>
-                      <div className="family-member-actions">
-                        <select
-                          className="input"
-                          aria-label={`Rooli käyttäjälle ${member.invited_name || member.invited_email}`}
-                          value={member.role}
-                          onChange={(event) =>
-                            void updateFamilyMember(member.id, event.target.value as FamilyRole)
-                          }
-                        >
-                          <option value="owner">Owner</option>
-                          <option value="parent">Parent</option>
-                          <option value="viewer">Viewer</option>
-                        </select>
+                      <div className={`family-role-summary role-${member.role}`}>
+                        <span className={`role-badge role-${member.role}`}>
+                          {member.role === "owner" ? "Owner" : member.role === "parent" ? "Parent" : "Viewer"}
+                        </span>
+                        <span>
+                          {member.role === "owner"
+                            ? "Hallitsee perhettä ja sisältöä"
+                            : member.role === "parent"
+                              ? "Lisää ja muokkaa perheen sisältöä"
+                              : "Katsoo, kommentoi ja reagoi"}
+                        </span>
+                      </div>
+                      <div className="family-member-card-actions">
+                        <label>
+                          <span>Rooli</span>
+                          <select
+                            className="input"
+                            aria-label={`Rooli käyttäjälle ${member.invited_name || member.invited_email}`}
+                            value={member.role}
+                            onChange={(event) =>
+                              void updateFamilyMember(member.id, event.target.value as FamilyRole)
+                            }
+                          >
+                            <option value="owner">Owner</option>
+                            <option value="parent">Parent</option>
+                            <option value="viewer">Viewer</option>
+                          </select>
+                        </label>
                         <button
                           className="text-btn danger"
                           onClick={() => void removeFamilyMember(member.id)}
@@ -2161,38 +2209,54 @@ export default function App() {
                           Poista
                         </button>
                       </div>
-                    </div>
+                    </article>
                   ))}
                 </div>
               )}
             </section>
 
-            <section className="family-admin-section">
-              <h3>Kutsu jäsen</h3>
+            <section className="family-invite-card">
+              <div className="family-section-heading">
+                <div>
+                  <span className="family-eyebrow">Kutsu mukaan</span>
+                  <h3>Uusi perheen jäsen</h3>
+                  <p>Valitse oikea rooli. Viewer voi osallistua keskusteluun mutta ei hallita sisältöä.</p>
+                </div>
+                <span className="family-invite-icon" aria-hidden="true">＋</span>
+              </div>
               <div className="family-invite-grid">
-                <input
-                  className="input"
-                  placeholder="Nimi"
-                  value={inviteName}
-                  onChange={(event) => setInviteName(event.target.value)}
-                />
-                <input
-                  className="input"
-                  type="email"
-                  placeholder="sahkoposti@esimerkki.fi"
-                  value={inviteEmail}
-                  onChange={(event) => setInviteEmail(event.target.value)}
-                />
-                <select
-                  className="input"
-                  aria-label="Kutsuttavan rooli"
-                  value={inviteRole}
-                  onChange={(event) => setInviteRole(event.target.value as FamilyRole)}
-                >
-                  <option value="viewer">Viewer</option>
-                  <option value="parent">Parent</option>
-                  <option value="owner">Owner</option>
-                </select>
+                <label>
+                  <span>Nimi</span>
+                  <input
+                    className="input"
+                    placeholder="Esim. Mummi"
+                    value={inviteName}
+                    onChange={(event) => setInviteName(event.target.value)}
+                  />
+                </label>
+                <label>
+                  <span>Sähköposti</span>
+                  <input
+                    className="input"
+                    type="email"
+                    placeholder="sahkoposti@esimerkki.fi"
+                    value={inviteEmail}
+                    onChange={(event) => setInviteEmail(event.target.value)}
+                  />
+                </label>
+                <label>
+                  <span>Rooli</span>
+                  <select
+                    className="input"
+                    aria-label="Kutsuttavan rooli"
+                    value={inviteRole}
+                    onChange={(event) => setInviteRole(event.target.value as FamilyRole)}
+                  >
+                    <option value="viewer">Viewer</option>
+                    <option value="parent">Parent</option>
+                    <option value="owner">Owner</option>
+                  </select>
+                </label>
                 <button
                   className="primary-btn"
                   onClick={() => void inviteFamilyMember()}
@@ -2553,22 +2617,95 @@ export default function App() {
 
               <div className="viewer-reactions">
                 {REACTION_EMOJIS.map((emoji) => {
-                  const reacted = reactions.some((r) => r.emoji === emoji);
-                  const count = reactions.filter((r) => r.emoji === emoji).length;
+                  const emojiReactions = reactions.filter((reaction) => reaction.emoji === emoji);
+                  if (emojiReactions.length === 0) return null;
+                  const reacted = emojiReactions.some(
+                    (reaction) => reaction.created_by === appContext?.user.id,
+                  );
                   return (
-                    <button
-                      key={emoji}
-                      className={`reaction-btn ${reacted ? "active" : ""}`}
-                      onClick={() => canWrite && void toggleReaction(currentPhoto.id, emoji)}
-                      disabled={!canWrite}
-                    >
-                      <span>{emoji}</span>
-                      {count > 0 && <span>{count}</span>}
-                    </button>
+                    <div key={emoji} className={`reaction-pill ${reacted ? "active" : ""}`}>
+                      <button
+                        className="reaction-emoji-btn"
+                        aria-label={`${reacted ? "Poista" : "Lisää"} reaktio ${emoji}`}
+                        aria-pressed={reacted}
+                        onClick={() => void toggleReaction(currentPhoto.id, emoji)}
+                      >
+                        {emoji}
+                      </button>
+                      <button
+                        className="reaction-count-btn"
+                        aria-label={`Näytä reaktion ${emoji} jättäneet henkilöt`}
+                        onClick={() => setReactionDetailsEmoji(emoji)}
+                      >
+                        {emojiReactions.length}
+                      </button>
+                    </div>
                   );
                 })}
+                <button
+                  className="reaction-picker-btn"
+                  aria-label="Avaa emoji-valitsin"
+                  aria-expanded={reactionPickerOpen}
+                  onClick={() => setReactionPickerOpen((open) => !open)}
+                >
+                  <span aria-hidden="true">☺</span>
+                  <span>Reagoi</span>
+                </button>
               </div>
+              {reactionPickerOpen && (
+                <div className="reaction-picker" aria-label="Valitse emoji-reaktio">
+                  {REACTION_EMOJIS.map((emoji) => {
+                    const reacted = reactions.some(
+                      (reaction) =>
+                        reaction.emoji === emoji &&
+                        reaction.created_by === appContext?.user.id,
+                    );
+                    return (
+                      <button
+                        key={emoji}
+                        className={reacted ? "active" : ""}
+                        aria-label={`${reacted ? "Poista" : "Lisää"} reaktio ${emoji}`}
+                        aria-pressed={reacted}
+                        onClick={() => {
+                          void toggleReaction(currentPhoto.id, emoji);
+                          setReactionPickerOpen(false);
+                        }}
+                      >
+                        {emoji}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               {reactionError && <div className="error-text">{reactionError}</div>}
+
+              {reactionDetailsEmoji && (
+                <section className="reaction-details" aria-label="Reaktioiden jättäjät">
+                  <div className="reaction-details-header">
+                    <strong>{reactionDetailsEmoji} Reagoineet</strong>
+                    <button
+                      className="text-btn"
+                      onClick={() => setReactionDetailsEmoji(null)}
+                      aria-label="Sulje reagoineiden lista"
+                    >
+                      Sulje
+                    </button>
+                  </div>
+                  <div className="reaction-people">
+                    {reactions
+                      .filter((reaction) => reaction.emoji === reactionDetailsEmoji)
+                      .map((reaction) => (
+                        <div className="reaction-person" key={reaction.id}>
+                          <span className="member-avatar" aria-hidden="true">
+                            {reaction.reactor_name.charAt(0).toUpperCase()}
+                          </span>
+                          <span>{reaction.reactor_name}</span>
+                          <span aria-hidden="true">{reaction.emoji}</span>
+                        </div>
+                      ))}
+                  </div>
+                </section>
+              )}
 
               {(() => {
                 const entry = dayEntries.find((item) => item.entry_date === currentPhoto.photo_date);
@@ -2648,7 +2785,7 @@ export default function App() {
                             <div className="comment-body">{comment.body}</div>
                             <div className="comment-footer">
                               <span>{formatCommentTime(comment.created_at)}</span>
-                              {canWrite && (
+                              {comment.created_by === appContext?.user.id && (
                                 <div className="comment-actions-inline">
                                   <button
                                     className="text-btn"
@@ -2680,7 +2817,7 @@ export default function App() {
                 )}
               </div>
 
-              {canWrite && commentAuthorName ? (
+              {commentAuthorName ? (
                 <div className="comment-input-row">
                   <input
                     className="input"
@@ -2695,7 +2832,7 @@ export default function App() {
                     Lähetä
                   </button>
                 </div>
-              ) : canWrite ? (
+              ) : (
                 <div className="author-card">
                   <div className="field-label">Millä nimellä haluat näkyä kommenteissa?</div>
                   <div className="comment-input-row">
@@ -2714,7 +2851,7 @@ export default function App() {
                   </div>
                   {commentAuthorError && <div className="error-text">{commentAuthorError}</div>}
                 </div>
-              ) : null}
+              )}
 
               {commentError && <div className="error-text">{commentError}</div>}
             </div>

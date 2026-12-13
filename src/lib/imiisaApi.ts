@@ -51,6 +51,8 @@ export type ApiReaction = {
   id: string;
   photo_id: string;
   emoji: string;
+  created_by: string | null;
+  reactor_name: string;
 };
 
 export type ApiComment = {
@@ -59,6 +61,7 @@ export type ApiComment = {
   body: string;
   created_at: string;
   author_name: string | null;
+  created_by: string | null;
 };
 
 export type ApiDayEntry = {

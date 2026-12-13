@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(23);
+SELECT plan(33);
 
 SELECT ok(
   EXISTS (
@@ -22,6 +22,10 @@ SELECT ok(
   ),
   'Miisa belongs to the production family'
 );
+
+UPDATE public.photo_comments
+SET body = 'Unauthorized edit'
+WHERE id = '40000000-0000-4000-8000-000000000001';
 
 SELECT is(
   (
@@ -172,6 +176,15 @@ VALUES
   ('10000000-0000-4000-8000-000000000003', 'authenticated', 'authenticated', 'viewer@example.test', '{}', '{}'),
   ('10000000-0000-4000-8000-000000000004', 'authenticated', 'authenticated', 'outsider@example.test', '{}', '{}');
 
+INSERT INTO public.profiles (user_id, display_name)
+VALUES
+  ('10000000-0000-4000-8000-000000000001', 'Owner'),
+  ('10000000-0000-4000-8000-000000000002', 'Parent'),
+  ('10000000-0000-4000-8000-000000000003', 'viewer'),
+  ('10000000-0000-4000-8000-000000000004', 'Outsider')
+ON CONFLICT (user_id) DO UPDATE
+SET display_name = EXCLUDED.display_name;
+
 WITH test_family AS (
   INSERT INTO public.families (external_key, name)
   VALUES ('authorization-test-family', 'Authorization test')
@@ -277,6 +290,184 @@ SELECT is(
 );
 
 RESET ROLE;
+
+INSERT INTO public.daily_photos (
+  id,
+  baby_id,
+  photo_date,
+  photo_path,
+  photo_url
+)
+VALUES (
+  '30000000-0000-4000-8000-000000000001',
+  '20000000-0000-4000-8000-000000000001',
+  '2026-12-13',
+  '20000000-0000-4000-8000-000000000001/authorization.jpg',
+  '20000000-0000-4000-8000-000000000001/authorization.jpg'
+);
+
+INSERT INTO public.photo_comments (
+  id,
+  baby_id,
+  photo_id,
+  body,
+  author_name,
+  created_by
+)
+VALUES (
+  '40000000-0000-4000-8000-000000000001',
+  '20000000-0000-4000-8000-000000000001',
+  '30000000-0000-4000-8000-000000000001',
+  'Owner comment',
+  'Owner',
+  '10000000-0000-4000-8000-000000000001'
+);
+
+SET LOCAL ROLE authenticated;
+SET LOCAL "request.jwt.claim.sub" = '10000000-0000-4000-8000-000000000003';
+
+SELECT lives_ok(
+  $$
+    INSERT INTO public.photo_comments (
+      id,
+      baby_id,
+      photo_id,
+      body,
+      author_name,
+      created_by
+    )
+    VALUES (
+      '40000000-0000-4000-8000-000000000002',
+      '20000000-0000-4000-8000-000000000001',
+      '30000000-0000-4000-8000-000000000001',
+      'Viewer comment',
+      'Spoofed owner name',
+      '10000000-0000-4000-8000-000000000003'
+    )
+  $$,
+  'Viewer can add a comment to an accessible family photo'
+);
+
+SELECT is(
+  (
+    SELECT author_name
+    FROM public.photo_comments
+    WHERE id = '40000000-0000-4000-8000-000000000002'
+  ),
+  'viewer',
+  'Comment author name is derived server-side from the authenticated identity'
+);
+
+SELECT lives_ok(
+  $$
+    INSERT INTO public.photo_reactions (
+      id,
+      baby_id,
+      photo_id,
+      emoji,
+      created_by
+    )
+    VALUES (
+      '50000000-0000-4000-8000-000000000001',
+      '20000000-0000-4000-8000-000000000001',
+      '30000000-0000-4000-8000-000000000001',
+      '❤️',
+      '10000000-0000-4000-8000-000000000003'
+    )
+  $$,
+  'Viewer can add an emoji reaction'
+);
+
+SELECT throws_ok(
+  $$
+    INSERT INTO public.photo_reactions (
+      baby_id,
+      photo_id,
+      emoji,
+      created_by
+    )
+    VALUES (
+      '20000000-0000-4000-8000-000000000001',
+      '30000000-0000-4000-8000-000000000001',
+      '❤️',
+      '10000000-0000-4000-8000-000000000003'
+    )
+  $$,
+  '23505',
+  'duplicate key value violates unique constraint "photo_reactions_user_emoji_unique"',
+  'Duplicate reaction for the same user and emoji is rejected'
+);
+
+SELECT is(
+  (
+    SELECT count(*)
+    FROM public.photo_comments
+    WHERE id = '40000000-0000-4000-8000-000000000001'
+      AND body = 'Unauthorized edit'
+  ),
+  0::bigint,
+  'Viewer cannot edit another member comment'
+);
+
+UPDATE public.photo_comments
+SET body = 'Viewer own update'
+WHERE id = '40000000-0000-4000-8000-000000000002';
+
+DELETE FROM public.photo_comments
+WHERE id = '40000000-0000-4000-8000-000000000001';
+
+SELECT is(
+  (
+    SELECT count(*)
+    FROM public.photo_comments
+    WHERE id = '40000000-0000-4000-8000-000000000001'
+  ),
+  1::bigint,
+  'Viewer cannot delete another member comment'
+);
+
+SELECT lives_ok(
+  $$
+    DELETE FROM public.photo_comments
+    WHERE id = '40000000-0000-4000-8000-000000000002'
+  $$,
+  'Viewer can delete their own comment'
+);
+
+SELECT lives_ok(
+  $$
+    DELETE FROM public.photo_reactions
+    WHERE id = '50000000-0000-4000-8000-000000000001'
+      AND created_by = '10000000-0000-4000-8000-000000000003'
+  $$,
+  'Viewer can remove their own reaction'
+);
+
+RESET ROLE;
+
+SELECT ok(
+  EXISTS (
+    SELECT 1
+    FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = 'photo_comments'
+      AND policyname = 'photo_comments_insert_family_member'
+      AND cmd = 'INSERT'
+  ),
+  'Comment member-insert policy is installed'
+);
+
+SELECT ok(
+  EXISTS (
+    SELECT 1
+    FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = 'photo_reactions'
+      AND policyname = 'photo_reactions_insert_family_member'
+      AND cmd = 'INSERT'
+  ),
+  'Reaction member-insert policy is installed'
+);
 
 SELECT * FROM finish();
 

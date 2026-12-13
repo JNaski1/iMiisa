@@ -2623,23 +2623,19 @@ export default function App() {
                     (reaction) => reaction.created_by === appContext?.user.id,
                   );
                   return (
-                    <div key={emoji} className={`reaction-pill ${reacted ? "active" : ""}`}>
-                      <button
-                        className="reaction-emoji-btn"
-                        aria-label={`${reacted ? "Poista" : "Lisää"} reaktio ${emoji}`}
-                        aria-pressed={reacted}
-                        onClick={() => void toggleReaction(currentPhoto.id, emoji)}
-                      >
-                        {emoji}
-                      </button>
-                      <button
-                        className="reaction-count-btn"
-                        aria-label={`Näytä reaktion ${emoji} jättäneet henkilöt`}
-                        onClick={() => setReactionDetailsEmoji(emoji)}
-                      >
-                        {emojiReactions.length}
-                      </button>
-                    </div>
+                    <button
+                      key={emoji}
+                      className={`reaction-pill ${reacted ? "active" : ""}`}
+                      aria-label={`Näytä reaktion ${emoji} jättäneet henkilöt`}
+                      aria-expanded={reactionDetailsEmoji === emoji}
+                      onClick={() => {
+                        setReactionPickerOpen(false);
+                        setReactionDetailsEmoji((current) => current === emoji ? null : emoji);
+                      }}
+                    >
+                      <span className="reaction-emoji">{emoji}</span>
+                      <span className="reaction-count">{emojiReactions.length}</span>
+                    </button>
                   );
                 })}
                 <button
@@ -2697,9 +2693,14 @@ export default function App() {
                       .map((reaction) => (
                         <div className="reaction-person" key={reaction.id}>
                           <span className="member-avatar" aria-hidden="true">
-                            {reaction.reactor_name.charAt(0).toUpperCase()}
+                            {reaction.created_by ? reaction.reactor_name.charAt(0).toUpperCase() : "?"}
                           </span>
-                          <span>{reaction.reactor_name}</span>
+                          <span>
+                            {reaction.reactor_name}
+                            {!reaction.created_by && (
+                              <small className="reaction-person-note">Aiempi reaktio, jättäjä ei ole tiedossa</small>
+                            )}
+                          </span>
                           <span aria-hidden="true">{reaction.emoji}</span>
                         </div>
                       ))}

@@ -1061,10 +1061,15 @@ body {
 .reaction-pill {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
+  padding: 0;
   overflow: hidden;
   border: 1px solid #e5e3ef;
   border-radius: 999px;
   background: #fff;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
   box-shadow: 0 2px 8px rgba(27, 24, 47, 0.04);
 }
 
@@ -1074,8 +1079,6 @@ body {
   color: #5547ba;
 }
 
-.reaction-emoji-btn,
-.reaction-count-btn,
 .reaction-picker button {
   border: 0;
   background: transparent;
@@ -1084,15 +1087,13 @@ body {
   cursor: pointer;
 }
 
-.reaction-emoji-btn {
-  min-width: 36px;
-  padding: 7px 7px 7px 11px;
+.reaction-emoji {
+  padding: 7px 2px 7px 11px;
   font-size: 17px;
 }
 
-.reaction-count-btn {
-  min-width: 29px;
-  padding: 7px 10px 7px 2px;
+.reaction-count {
+  padding: 7px 10px 7px 0;
   font-size: 12px;
   font-weight: 750;
 }
@@ -1167,6 +1168,13 @@ body {
   border-radius: 10px;
   background: #fff;
   font-size: 13px;
+}
+
+.reaction-person-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 10px;
 }
 
 .reaction-btn {

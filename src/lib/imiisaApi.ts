@@ -83,14 +83,21 @@ export class ImiisaApiError extends Error {
   }
 }
 
-type ApiEnvelope<T> =
-  | { data: T }
-  | { error: { code: string; message: string } };
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function errorDetails(value: unknown) {
+  if (!isRecord(value)) return null;
+  const code = typeof value.code === "string" ? value.code : null;
+  const message = typeof value.message === "string" ? value.message : null;
+  return code || message ? { code, message } : null;
+}
 
 async function parseResponse<T>(response: Response) {
-  let envelope: ApiEnvelope<T>;
+  let envelope: unknown;
   try {
-    envelope = await response.json() as ApiEnvelope<T>;
+    envelope = await response.json();
   } catch {
     throw new ImiisaApiError(
       response.status,
@@ -98,10 +105,34 @@ async function parseResponse<T>(response: Response) {
       "Palvelin palautti virheellisen vastauksen.",
     );
   }
-  if ("error" in envelope) {
-    throw new ImiisaApiError(response.status, envelope.error.code, envelope.error.message);
+
+  const functionError = isRecord(envelope) ? errorDetails(envelope.error) : null;
+  if (functionError) {
+    throw new ImiisaApiError(
+      response.status,
+      functionError.code ?? "API_ERROR",
+      functionError.message ?? "Pyyntö epäonnistui.",
+    );
   }
-  return envelope.data;
+
+  if (!response.ok) {
+    const gatewayError = errorDetails(envelope);
+    throw new ImiisaApiError(
+      response.status,
+      gatewayError?.code ?? "HTTP_ERROR",
+      gatewayError?.message ?? "Pyyntö epäonnistui.",
+    );
+  }
+
+  if (!isRecord(envelope) || !("data" in envelope)) {
+    throw new ImiisaApiError(
+      response.status,
+      "INVALID_RESPONSE",
+      "Palvelin palautti virheellisen vastauksen.",
+    );
+  }
+
+  return envelope.data as T;
 }
 
 async function accessToken() {

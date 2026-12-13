@@ -543,7 +543,10 @@ export default function App() {
     const { error } = await supabase.auth.signOut();
     if (error) {
       console.error("Uloskirjautuminen epäonnistui:", error);
-      return;
+      const { error: localError } = await supabase.auth.signOut({ scope: "local" });
+      if (localError) {
+        console.error("Paikallisen istunnon tyhjennys epäonnistui:", localError);
+      }
     }
     setAuthUser(null);
     setAuthMode("signin");
